@@ -1456,16 +1456,17 @@ $("#redUp").onchange = (e) => {
   document.body.classList.toggle("greenUp", !state.redUp); renderWatch(); if (chartData) renderChart(chartData, false);
 };
 
-/* ---------- 智能缩放：字号随窗口宽度和屏幕缩放自动调整，Ctrl+滚轮 / Ctrl +/−/0 手动微调 ---------- */
+/* ---------- 界面缩放：小窗口保留默认字号，大窗口按可用空间放大 ---------- */
 let zoomFrame = 0;
 let appliedFontSize = 0;
 function applyZoom(showTip) {
-  const auto = Math.max(10.5, Math.min(16, 12.5 * Math.min(innerWidth / 1600, innerHeight / 860)));
+  const auto = Math.max(13, Math.min(16, 13 * Math.min(innerWidth / 1600, innerHeight / 860)));
   const px = Math.round(auto * (state.zoom || 1) * 100) / 100;
   if (px !== appliedFontSize) {
     appliedFontSize = px;
     document.documentElement.style.fontSize = `${px}px`;
-    chart?.setStyles({ xAxis: { tickText: { size: Math.round(px * 0.88) } }, yAxis: { tickText: { size: Math.round(px * 0.88) } } });
+    const axisSize = Math.round(px * 0.92);
+    chart?.setStyles({ xAxis: { tickText: { size: axisSize } }, yAxis: { tickText: { size: axisSize } } });
   }
   if (showTip) {
     let t = $("#zoomtip"); if (!t) { t = document.createElement("div"); t.id = "zoomtip"; document.body.appendChild(t); }
