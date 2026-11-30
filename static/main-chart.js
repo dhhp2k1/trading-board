@@ -24,7 +24,7 @@ function indicatorLineStyle(color, size = 1) {
   return { color, size, style: "solid", smooth: false, dashedValue: [2, 2] };
 }
 
-function createMainChart(host) {
+function createMainChart(host, onResize) {
   const library = window.klinecharts;
   const chart = library.init(host, { locale: "zh-CN", timezone: "UTC", styles: "dark" });
   if (!chart) throw new Error("KLineChart 初始化失败");
@@ -56,7 +56,11 @@ function createMainChart(host) {
       { type: "text", ignoreEvent: true, attrs: { x: bounding.width - 6, y: point.y - 2, align: "right", baseline: "bottom", text: overlay.extendData } },
     ],
   });
-  new ResizeObserver(() => chart.resize()).observe(host);
+  new ResizeObserver(() => {
+    if (!host.clientWidth || !host.clientHeight) return;
+    chart.resize();
+    onResize();
+  }).observe(host);
   return chart;
 }
 

@@ -764,10 +764,39 @@ $("#btnExport").onclick = () => {
 
 /* ---------- 图表 ---------- */
 const chart = (() => {
-  try { return createMainChart($("#chart")); }
+  try { return createMainChart($("#chart"), resizeChartLayout); }
   catch (error) { console.warn("主图初始化失败", error); return null; }
 })();
 let chartData = null, renderingChart = false, volumePane = null;
+let fittedBarCount = 0, volumeShare = 0.18;
+function volumeHeight() {
+  const height = $("#chart").clientHeight;
+  return Math.max(32, Math.min(height - 55, Math.round(height * volumeShare)));
+}
+function fitChartViewport() {
+  const width = chart.getSize(PRICE_PANE, "main").width;
+  if (!width || !fittedBarCount) return;
+  chart.setBarSpace(Math.max(1, Math.min(50, width / (fittedBarCount + 4))));
+  chart.setOffsetRightDistance(4 * chart.getBarSpace());
+}
+function resizeChartLayout() {
+  if (volumePane) {
+    const height = volumeHeight();
+    if (chart.getSize(volumePane).height !== height) {
+      chart.setPaneOptions({ id: volumePane, height });
+    }
+  }
+  fitChartViewport();
+}
+function leaveFittedChartViewport() {
+  if (!renderingChart) fittedBarCount = 0;
+}
+chart?.subscribeAction("onZoom", leaveFittedChartViewport);
+chart?.subscribeAction("onScroll", leaveFittedChartViewport);
+chart?.subscribeAction("onPaneDrag", () => {
+  const height = $("#chart").clientHeight;
+  if (height && volumePane) volumeShare = chart.getSize(volumePane).height / height;
+});
 let drawings = null;
 if (chart && typeof createChartDrawings === "function" && $("#drawTools")) {
   try { drawings = createChartDrawings(chart, state.drawings ||= {}, save); }
@@ -912,12 +941,12 @@ function renderChart(d, fit, key = shownKey) {
       volumePane = null;
     } else if (!volumePane && state.showVol !== false) {
       volumePane = chart.createIndicator({ name: "BoardVolume", extendData: volumeColors }, false,
-        { height: Math.max(55, Math.round($("#chart").clientHeight * 0.18)), minHeight: 40 });
+        { height: volumeHeight(), minHeight: 32 });
     } else if (volumePane) chart.overrideIndicator({ name: "BoardVolume", extendData: volumeColors }, volumePane);
     updateIopv();
     setPriceReference(chart, "boardPrevClose", "昨收", intraday ? d.prevClose || quote.prevClose : null, "#8a7a5a", [5, 4]);
 
-    if (fit) {
+    if (fit || fittedBarCount) {
       const day = (t) => new Date(t).toISOString().slice(0, 10);
       let count = Math.min(bars.length, 160);
       if (intraday) {
@@ -925,9 +954,8 @@ function renderChart(d, fit, key = shownKey) {
         count = 1;
         while (count < bars.length && day(bars[bars.length - 1 - count].timestamp) === latestDay) count++;
       }
-      const width = chart.getSize(PRICE_PANE, "main").width;
-      chart.setBarSpace(Math.max(1, Math.min(50, width / (count + 4))));
-      chart.setOffsetRightDistance(4 * chart.getBarSpace());
+      fittedBarCount = count;
+      fitChartViewport();
     } else {
       const previousIndex = bars.findIndex(b => b.timestamp === previousLast?.timestamp);
       const nextOffset = !followLatest && previousIndex >= 0 ? offset + previousIndex - bars.length + 1 : offset;
