@@ -433,6 +433,8 @@ function signBgClass(n) {
   return 'subtle-bg text-muted';
 }
 
+const DISCLOSED_ESTIMATE_CODES = new Set(['018147', '539002']);
+
 function getHoldingMetrics(h) {
   const record = state.valuations[h.id];
   const intraday = state.valuationBasis === 'intraday';
@@ -443,20 +445,37 @@ function getHoldingMetrics(h) {
     freshness: intraday ? (h.channel === '场内' ? 'realtime' : 'estimated') : 'confirmed'
   } : record?.[state.valuationBasis];
   const price = Number.isFinite(quote?.price) && quote.price > 0 ? quote.price : NaN;
-  const prev = Number.isFinite(quote?.previous) && quote.previous > 0 && !quote.fallback && !quote.incomplete
-    ? quote.previous : NaN;
+  const details = record?.estimateDetails;
+  const completePrevious = Number.isFinite(quote?.previous) && quote.previous > 0
+    && !quote.fallback && !quote.incomplete;
+  const detailsMatchConfirmed = Number.isFinite(record?.confirmed?.price)
+    && Number.isFinite(details?.baselinePrice)
+    && Math.abs(details.baselinePrice - record.confirmed.price) < 1e-10
+    && details.baselineDate === record.confirmed.date;
+  const partialDaily = intraday && !state.demo && details?.partial === true
+    && Number.isFinite(details.price) && details.price > 0
+    && details.baselinePrice > 0 && detailsMatchConfirmed;
+  const prev = completePrevious ? quote.previous : NaN;
+  const dailyPrice = partialDaily ? details.price : completePrevious ? price : NaN;
+  const dailyPrev = partialDaily ? details.baselinePrice : completePrevious ? prev : NaN;
+  const dailyQuality = partialDaily ? 'partial' : completePrevious ? 'complete' : 'missing';
+  const dailyCoverage = partialDaily && Number.isFinite(details.coverage) ? details.coverage : NaN;
+  const dailyDate = partialDaily ? details.baselineDate || quote?.date || null : completePrevious ? quote.date || null : null;
   const value = h.shares * price;
   const cost = Number.isFinite(h.totalCost) ? h.totalCost : h.shares * h.avgCost;
-  const dailyPnl = h.shares * (price - prev);
-  const dailyPct = (price - prev) / prev * 100;
+  const dailyPnl = h.shares * (dailyPrice - dailyPrev);
+  const dailyPct = (dailyPrice - dailyPrev) / dailyPrev * 100;
   const totalPnl = value - cost;
   const totalPct = cost > 0 ? (totalPnl / cost) * 100 : NaN;
-  return { quote, record, price, prev, value, cost, dailyPnl, dailyPct, totalPnl, totalPct };
+  return {
+    quote, record, price, prev, value, cost, dailyPnl, dailyPct, totalPnl, totalPct,
+    dailyPrice, dailyPrev, dailyQuality, dailyCoverage, dailyDate
+  };
 }
 
 function getPortfolioSummary(positions = state.holdings) {
   let value = 0, totalCost = 0, coveredCost = 0, daily = 0, baseline = 0, onExchangeVal = 0, offExchangeVal = 0;
-  let holdings = 0, covered = 0, comparable = 0;
+  let holdings = 0, covered = 0, comparable = 0, partialComparable = 0, partialCoverage = NaN;
   const byClass = Object.create(null);
   const dates = new Set();
   const dailyDates = new Set();
@@ -475,9 +494,16 @@ function getPortfolioSummary(positions = state.holdings) {
     byClass[h.assetClass] = (byClass[h.assetClass] || 0) + m.value;
     if (!Number.isFinite(m.dailyPnl)) return;
     comparable++;
+    if (m.dailyQuality === 'partial') {
+      partialComparable++;
+      if (Number.isFinite(m.dailyCoverage)) {
+        partialCoverage = Number.isFinite(partialCoverage)
+          ? Math.min(partialCoverage, m.dailyCoverage) : m.dailyCoverage;
+      }
+    }
     daily += m.dailyPnl;
-    baseline += h.shares * m.prev;
-    if (m.quote.date) dailyDates.add(m.quote.date);
+    baseline += h.shares * m.dailyPrev;
+    if (m.dailyDate) dailyDates.add(m.dailyDate);
   });
 
   const totalValue = covered ? value : NaN;
@@ -487,7 +513,23 @@ function getPortfolioSummary(positions = state.holdings) {
   const dailyPct = baseline > 0 ? daily / baseline * 100 : NaN;
   const onPct = value > 0 ? onExchangeVal / value * 100 : 0;
   const offPct = value > 0 ? offExchangeVal / value * 100 : 0;
-  return { totalValue, totalCost, totalPnl, totalPct, dailyPnl, dailyPct, onPct, offPct, byClass, holdings, covered, comparable, dates, dailyDates };
+  return {
+    totalValue, totalCost, totalPnl, totalPct, dailyPnl, dailyPct, onPct, offPct,
+    byClass, holdings, covered, comparable, partialComparable, partialCoverage, dates, dailyDates
+  };
+}
+
+function dailyCoverageLabel(s) {
+  if (!s.partialComparable) {
+    return s.comparable === s.holdings ? '' : `可比较 ${s.comparable}/${s.holdings}`;
+  }
+  const parts = [];
+  if (s.comparable > s.partialComparable) parts.push(`可比较 ${s.comparable}/${s.holdings}`);
+  if (s.partialComparable) {
+    parts.push(`部分估算 ${s.partialComparable}/${s.holdings}`);
+    if (Number.isFinite(s.partialCoverage)) parts.push(`季报覆盖 ${fmtPct(s.partialCoverage * 100, false)}`);
+  }
+  return parts.join(' · ');
 }
 
 function dateLabel(dates) {
@@ -575,7 +617,7 @@ function renderValuationDetail(h, m) {
     </div>`;
   }
   if (details) {
-    const isSpecialFund = h.code === '018147';
+    const isSpecialFund = DISCLOSED_ESTIMATE_CODES.has(h.code);
     const observationTime = beijingObservationTime(details.observedAt);
     const observation = [observationTime && `估算更新 ${observationTime}（北京时间）`, overnightStatusLabel(details.overnightStatus)]
       .filter(Boolean).join(' · ');
@@ -698,7 +740,7 @@ function renderKpis(s) {
       </div>
       <div class="mono text-2xl font-semibold tracking-tight mt-2 ${signClass(s.dailyPnl)}">${fmtMoney(s.dailyPnl, true)}</div>
       <div class="mt-3 text-[11px] text-faint flex items-center justify-between">
-        <span>可比较 ${s.comparable}/${s.holdings}</span>
+        <span>可比较 ${s.comparable}/${s.holdings}${s.partialComparable ? ` · 部分 ${s.partialComparable}` : ''}</span>
         <span class="mono">${escapeHtml(dateLabel(s.dailyDates))}</span>
       </div>
     </div>
@@ -788,7 +830,8 @@ function renderHoldingsTable(summary) {
       const underlyingName = state.valuations[items[0].id]?.underlying || items[0].underlying || items[0].name;
       const group = getPortfolioSummary(items);
       const { totalValue: gVal, totalCost: gCost, totalPnl: gTotalPnl, totalPct: gTotalPct,
-        dailyPnl: gDaily, dailyPct: gDailyPct, covered, comparable, holdings } = group;
+        dailyPnl: gDaily, dailyPct: gDailyPct, covered, holdings } = group;
+      const dailyCoverage = dailyCoverageLabel(group);
       const gWeight = summary.totalValue > 0 ? (gVal / summary.totalValue) * 100 : NaN;
 
       html += `
@@ -814,7 +857,7 @@ function renderHoldingsTable(summary) {
           <td class="py-3 px-2 text-right">
             <div class="mono font-medium ${signClass(gDaily)}">${fmtMoney(gDaily, true)}</div>
             <div class="mono text-[11px] ${signClass(gDailyPct)}">${fmtPct(gDailyPct)}</div>
-            ${comparable < holdings ? `<div class="text-[11px] text-faint">可比较 ${comparable}/${holdings}</div>` : ''}
+            ${dailyCoverage ? `<div class="text-[11px] text-faint">${escapeHtml(dailyCoverage)}</div>` : ''}
           </td>
           <td class="py-3 px-2 text-right">
             <div class="mono font-medium ${signClass(gTotalPnl)}">${fmtMoney(gTotalPnl, true)}</div>
@@ -839,7 +882,7 @@ function renderHoldingsTable(summary) {
 
 function renderLeafRow(h, totalValue, isChild) {
   const m = getHoldingMetrics(h);
-  const showReference = h.code === '018147' && state.valuationBasis === 'intraday' && !state.demo;
+  const showReference = DISCLOSED_ESTIMATE_CODES.has(h.code) && state.valuationBasis === 'intraday' && !state.demo;
   const usesConfirmedNav = showReference && m.quote?.fallback && m.quote?.method === 'nav' && Number.isFinite(m.price);
   const weight = totalValue > 0 ? (m.value / totalValue) * 100 : NaN;
   const dca = getDcaForHolding(h.id);

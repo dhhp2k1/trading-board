@@ -1,4 +1,4 @@
-"""018147 observable portfolio contribution, anchored to a confirmed NAV."""
+"""Observable portfolio contribution for the 建信新兴市场 A/C classes."""
 
 from concurrent.futures import ThreadPoolExecutor, TimeoutError
 from datetime import date, datetime, time, timedelta, timezone
@@ -36,8 +36,9 @@ RFC3339 = re.compile(r"(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.(\d{1,9}))?(Z|[
 POOL = ThreadPoolExecutor(max_workers=6, thread_name_prefix="portfolio-qdii")
 REFRESH = ThreadPoolExecutor(max_workers=1, thread_name_prefix="portfolio-qdii-refresh")
 LOCK = Lock()
-_pending = None
-_latest = None
+ESTIMATE_CODES = {"018147", "539002"}
+_pending = {}
+_latest = {}
 
 
 def positive(value):
@@ -218,33 +219,59 @@ def _sox_hourly_values(hourly, nav_date, now):
     return _market_ratio(meta, close, session_end, now), datetime.fromtimestamp(finished, timezone.utc)
 
 
+def _rebase(result, confirmed):
+    """Apply the shared disclosed-portfolio return to this class's confirmed NAV."""
+    if not result:
+        return None
+    contributions = result.get("contributions") or []
+    observed_change = sum(
+        row["contribution"] for row in contributions
+        if isinstance(row, dict) and type(row.get("contribution")) in (int, float)
+        and math.isfinite(row["contribution"])
+    )
+    rebased = {
+        **result,
+        "baselineDate": confirmed["date"],
+        "baselinePrice": confirmed["price"],
+    }
+    rebased["price"] = confirmed["price"] * (1 + observed_change) if contributions else None
+    return rebased
+
+
 def estimate(code, confirmed, now, *, chart, clock=None):
     global _pending, _latest
-    if code != "018147" or not confirmed or not positive(confirmed.get("price")):
+    if code not in ESTIMATE_CODES or not confirmed or not positive(confirmed.get("price")):
         return None
-    key = (confirmed["date"], confirmed["price"])
+    key = confirmed["date"]
     with LOCK:
-        if _pending and _pending[1].done():
-            completed_key, task = _pending
-            _pending = None
+        for completed_key, (_, task) in list(_pending.items()):
+            if not task.done():
+                continue
+            del _pending[completed_key]
             try:
-                _latest = (completed_key, monotonic(), task.result())
+                _latest[completed_key] = (monotonic(), task.result())
             except (OSError, ValueError, TypeError, AttributeError, KeyError):
-                _latest = None
-        last = _latest if _latest and _latest[0] == key else None
-        if last and monotonic() - last[1] < 30:
-            return last[2]
-        if _pending is None:
+                _latest.pop(completed_key, None)
+        current = monotonic()
+        _latest = {
+            date_key: value for date_key, value in _latest.items()
+            if current - value[0] < 30
+        }
+        last = _latest.get(key)
+        if last:
+            return _rebase(last[1], confirmed)
+        pending = _pending.get(key)
+        if pending is None:
             refresh_clock = clock if clock is not None else lambda: datetime.now(now.tzinfo)
-            _pending = (key, REFRESH.submit(_estimate, confirmed, now, chart, overnight_quotes, clock=refresh_clock))
-        pending_key, task = _pending
-    if last:
-        return last[2]
-    if pending_key == key:
-        try:
-            return task.result(timeout=0.5)
-        except (TimeoutError, OSError, ValueError, TypeError, AttributeError, KeyError):
-            pass
+            pending = (confirmed, REFRESH.submit(
+                _estimate, confirmed, now, chart, overnight_quotes, clock=refresh_clock
+            ))
+            _pending[key] = pending
+        task = pending[1]
+    try:
+        return _rebase(task.result(timeout=0.5), confirmed)
+    except (TimeoutError, OSError, ValueError, TypeError, AttributeError, KeyError):
+        pass
     return {"partial": True, "reportDate": REPORT_DATE, "reportUrl": REPORT_URL,
             "baselineDate": confirmed["date"], "baselinePrice": confirmed["price"],
             "coverage": 0, "contributions": [], "missing": ["行情刷新中"], "overnightStatus": "refreshing"}

@@ -22,13 +22,18 @@ LINKS = {
     # 华夏沪深300ETF联接 2025 年年报及恒生科技 ETF 联接 2023 年中期报告。
     "000051": "sh510330", "005658": "sh510330", "022983": "sh510330",
     "013402": "sh513180", "013403": "sh513180",
-    # 广发纳指100ETF联接（QDII）2025 年四季度报告中的人民币份额。
+    # 纳指科技及纳指100基金的目标 ETF。不同基金公司产品使用流动性稳定的同指数 ETF 代理。
+    "017091": "sz159509", "017093": "sz159509", "019118": "sz159509",
     "270042": "sz159941", "006479": "sz159941", "021778": "sz159941",
+    "019524": "sz159941", "040046": "sz159941", "539001": "sz159941",
+    "016452": "sz159941", "016453": "sz159941", "019172": "sz159941",
+    "019173": "sz159941", "022525": "sz159941",
     # 博时黄金 ETF 联接产品资料概要，目标为博时黄金 ETF。
     "002610": "sz159937", "002611": "sz159937", "021499": "sz159937",
     # 易方达沪深300ETF发起式联接 A 产品资料。
     "110020": "sh510310",
 }
+SPECIAL_ESTIMATES = {"018147", "539002"}
 
 
 def _iso_day(value):
@@ -345,7 +350,7 @@ def valuations(holdings, *, get_quotes, http_get, db_path, now=None, special_est
     for code in sorted(otc_codes | listed_fund_codes):
         schedule("nav", code, 120, lambda c=code: _nav(c, http_get, now))
     for code in sorted(otc_codes):
-        if code != "018147":
+        if code not in SPECIAL_ESTIMATES:
             schedule("estimate", code, 45, lambda c=code: _public_estimate(c, http_get, now))
 
     wait([future for future in jobs.values() if future is not None], timeout=8)
@@ -371,7 +376,7 @@ def valuations(holdings, *, get_quotes, http_get, db_path, now=None, special_est
         history_rows, stale_history = resolve("close", symbol)
         rows = _completed(history_rows["rows"], now) if history_rows else []
         group = groups.get(symbol, {})
-        qdii = bool(holding.get("qdii") or str(holding.get("code")) == "018147" or
+        qdii = bool(holding.get("qdii") or str(holding.get("code")) in SPECIAL_ESTIMATES or
                     "跨境" in group.get("market", ""))
         intraday, confirmed, details, meta = None, None, None, None
         if listed:
@@ -425,7 +430,7 @@ def valuations(holdings, *, get_quotes, http_get, db_path, now=None, special_est
                 confirmed = {**nav, "freshness": freshness, "stale": stale_nav or (lag and not qdii)}
                 estimate, stale_estimate = resolve("estimate", code)
                 today = now.date().isoformat()
-                if code == "018147" and special_estimate:
+                if code in SPECIAL_ESTIMATES and special_estimate:
                     try:
                         estimate = special_estimate(code, confirmed, now)
                     except (OSError, ValueError, TypeError, AttributeError, KeyError):

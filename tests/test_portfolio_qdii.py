@@ -1,4 +1,5 @@
 from datetime import datetime, timedelta, timezone
+from concurrent.futures import Future
 from io import BytesIO
 import json
 import os
@@ -7,6 +8,7 @@ from unittest.mock import patch
 from urllib.error import HTTPError
 from urllib.parse import parse_qs, urlsplit
 
+import portfolio_qdii as qdii
 from portfolio_qdii import ASSETS, FUTURES, _estimate, market_values, overnight_quotes
 
 
@@ -131,6 +133,47 @@ class QdiiContributionTests(TestCase):
         self.assertEqual(result["overnightStatus"], "overnight")
         self.assertEqual(result["observedAt"], self.now.isoformat())
         self.assertIn("NVDA", result["missing"])
+
+    def test_a_c_share_contribution_but_use_their_own_confirmed_nav_anchors(self):
+        data = {"TSM": self.series(100, 101, "USD"), "CNY=X": self.series(7, 7.07, "CNY")}
+        c_result = _estimate(
+            {"price": 1.627, "date": "2026-11-30"}, self.now,
+            lambda symbol, *_: data.get(symbol, {}),
+            lambda _clock: ({}, "unconfigured"),
+        )
+        a_result = qdii._rebase(c_result, {"price": 1.656, "date": "2026-11-30"})
+        self.assertAlmostEqual(a_result["price"] / 1.656, c_result["price"] / 1.627)
+        self.assertNotEqual(a_result["price"], c_result["price"])
+        self.assertEqual(a_result["baselinePrice"], 1.656)
+        self.assertEqual(a_result["baselineDate"], "2026-11-30")
+        self.assertEqual(a_result["contributions"], c_result["contributions"])
+
+    def test_estimate_wrapper_accepts_a_c_and_rebases_the_shared_snapshot(self):
+        base = {
+            "partial": True, "coverage": .6928,
+            "baselineDate": "2026-11-30", "baselinePrice": 1.627,
+            "contributions": [{"contribution": .0075}], "price": 1.6392025,
+        }
+
+        class ImmediateExecutor:
+            def submit(self, fn, *args, **kwargs):
+                future = Future()
+                future.set_result(fn(*args, **kwargs))
+                return future
+
+        c_confirmed = {"price": 1.627, "date": "2026-11-30"}
+        a_confirmed = {"price": 1.656, "date": "2026-11-30"}
+        with patch.object(qdii, "REFRESH", ImmediateExecutor()):
+            with patch.object(qdii, "_estimate", return_value=base):
+                with patch.object(qdii, "_pending", {}):
+                    with patch.object(qdii, "_latest", {}):
+                        c_result = qdii.estimate("018147", c_confirmed, self.now, chart=lambda *_: {})
+                        a_result = qdii.estimate("539002", a_confirmed, self.now, chart=lambda *_: {})
+        self.assertEqual(c_result["baselinePrice"], 1.627)
+        self.assertEqual(a_result["baselinePrice"], 1.656)
+        self.assertAlmostEqual(c_result["price"] / c_result["baselinePrice"],
+                               a_result["price"] / a_result["baselinePrice"])
+        self.assertIsNone(qdii.estimate("040046", a_confirmed, self.now, chart=lambda *_: {}))
 
     def test_rejects_wrong_currency_and_missing_exact_baseline(self):
         data = self.series(100, 105, "USD")

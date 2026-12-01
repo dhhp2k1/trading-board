@@ -1,4 +1,5 @@
 import json
+import re
 import tempfile
 import unittest
 from datetime import datetime, timedelta
@@ -40,8 +41,9 @@ class PortfolioMarketTests(unittest.TestCase):
             return 'jsonpgz({"fundcode":"000051","gsz":"1.22","dwjz":"1.2","jzrq":"2026-11-27","gztime":"2026-12-01 09:59"});'
         if "fqkline" in url:
             self.assertTrue(url.endswith(","))
+            symbol = re.search(r"param=([^,]+),day", url).group(1)
             bars = [[day, 1, price] for day, price in self.prices]
-            return json.dumps({"data": {"sh510330": {"qfqday": [["2026-11-27", 1, 40]], "day": bars}}})
+            return json.dumps({"data": {symbol: {"day": bars}}})
         if "pingzhongdata" in url or "push2his" in url:
             return "{}"
         self.fail(url)
@@ -94,6 +96,27 @@ class PortfolioMarketTests(unittest.TestCase):
         peer = {"id": "gold-peer", "symbol": "sh518880", "channel": "场内", "underlyingId": "现货黄金"}
         groups, _ = market.catalog()
         self.assertEqual(market._reference(gold, [gold, peer], groups), "sz159937")
+
+    def test_verified_nasdaq_fund_classes_use_full_proxy_baselines(self):
+        groups, _ = market.catalog()
+        cases = {
+            "017091": "sz159509", "017093": "sz159509", "019118": "sz159509",
+            "019524": "sz159941", "040046": "sz159941", "539001": "sz159941",
+            "016452": "sz159941", "016453": "sz159941", "019172": "sz159941",
+            "019173": "sz159941", "022525": "sz159941",
+        }
+        for code, symbol in cases.items():
+            with self.subTest(code=code):
+                holding = {"id": code, "code": code, "channel": "场外"}
+                self.assertEqual(market._reference(holding, [holding], groups), symbol)
+
+        for code, symbol in (("017091", "sz159509"), ("040046", "sz159941")):
+            with self.subTest(proxy=code):
+                row = self.valuations([{"id": code, "code": code, "channel": "场外"}])[code]
+                self.assertEqual(row["intraday"]["method"], "etf-proxy")
+                self.assertEqual(row["intraday"]["referenceSymbol"], symbol)
+                self.assertFalse(row["intraday"]["incomplete"])
+                self.assertIsNotNone(row["intraday"]["previous"])
 
     def test_plain_a_share_codes_get_exchange_prefix_without_fund_nav_lookup(self):
         cases = {
@@ -216,13 +239,32 @@ class PortfolioMarketTests(unittest.TestCase):
         self.assertEqual(row["intraday"]["price"], 4.4)
         self.assertEqual(row["etfMeta"]["iopv"], 4.35)
 
-    def test_qdii_partial_keeps_estimate_details_and_confirmed_nav(self):
-        fund = {"id": "special", "code": "018147", "channel": "场外"}
-        row = self.valuations([fund], special_estimate=lambda *_: {"partial": True, "coverage": .24})["special"]
-        self.assertEqual(row["estimateDetails"]["coverage"], .24)
-        self.assertEqual(row["confirmed"]["freshness"], "qdii_lag")
-        self.assertIsNone(row["intraday"]["previous"])
-        self.assertTrue(row["intraday"]["fallback"])
+    def test_qdii_a_c_partials_keep_each_confirmed_nav_and_skip_public_estimate(self):
+        funds = [
+            {"id": "special-c", "code": "018147", "channel": "场外"},
+            {"id": "special-a", "code": "539002", "channel": "场外"},
+        ]
+        estimated_codes, requested = [], []
+
+        def special(code, confirmed, now):
+            estimated_codes.append(code)
+            return {"partial": True, "coverage": .24, "price": confirmed["price"] * 1.01,
+                    "baselinePrice": confirmed["price"]}
+
+        def http(url, **kwargs):
+            requested.append(url)
+            return self.http(url, **kwargs)
+
+        rows = self.valuations(funds, http_get=http, special_estimate=special)
+        self.assertEqual(estimated_codes, ["018147", "539002"])
+        self.assertFalse(any("fundgz" in url for url in requested))
+        for key in ("special-c", "special-a"):
+            with self.subTest(holding=key):
+                row = rows[key]
+                self.assertEqual(row["estimateDetails"]["coverage"], .24)
+                self.assertEqual(row["confirmed"]["freshness"], "qdii_lag")
+                self.assertIsNone(row["intraday"]["previous"])
+                self.assertTrue(row["intraday"]["fallback"])
 
 
 if __name__ == "__main__":
