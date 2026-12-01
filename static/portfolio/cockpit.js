@@ -534,6 +534,22 @@ function renderValuationDetail(h, m) {
     </div>`;
   }
   if (details) {
+    const isSpecialFund = h.code === '018147';
+    const overnightLabels = {
+      unconfigured: 'Alpaca 未配置',
+      boats: 'Alpaca BOATS 报价可用',
+      overnight: 'Alpaca 夜盘指示性报价可用',
+      no_fresh_quotes: 'Alpaca 暂无新鲜有效报价',
+      unavailable: 'Alpaca 报价暂不可用',
+      refreshing: '夜盘行情刷新中'
+    };
+    const overnightStatus = Object.hasOwn(overnightLabels, details.overnightStatus)
+      ? overnightLabels[details.overnightStatus] : '';
+    const observed = new Date(Date.parse(details.observedAt));
+    const observationTime = Number.isFinite(observed.getTime())
+      ? observed.toLocaleString('sv-SE', { timeZone: 'Asia/Shanghai' }) : '';
+    const observation = [observationTime && `估算更新 ${observationTime}（北京时间）`, overnightStatus]
+      .filter(Boolean).join(' · ');
     const list = asArray(details.contributions).map(c => `<li class="p-2">
       <div>${escapeHtml(c.symbol)} · ${c.kind === 'futures' ? '名义敞口' : '权重'} ${fmtPct(c.weight * 100, false)} · 贡献 ${fmtPct(c.contribution * 100)}</div>
       <div class="text-faint">${escapeHtml(c.source)} ${escapeHtml(c.timestamp)}${c.fxTimestamp ? ' · 汇率 ' + escapeHtml(c.fxTimestamp) : ''}</div>
@@ -542,7 +558,9 @@ function renderValuationDetail(h, m) {
     extra += `<div class="p-3 rounded-lg subtle-bg space-y-2">
       <div class="font-semibold">持仓穿透估算</div>
       <div>报告日期 ${escapeHtml(details.reportDate || '—')} · 权重覆盖 ${fmtPct(details.coverage * 100, false)} ${details.partial ? '· 部分覆盖' : ''}</div>
-      <div>观察估值 ${priceLabel(details.price)} · 基准 ${escapeHtml(details.baselineDate || '—')} ${priceLabel(details.baselinePrice)}</div>
+      ${isSpecialFund && observation ? `<div class="text-muted">${escapeHtml(observation)}</div>` : ''}
+      <div>${isSpecialFund ? '部分贡献对应净值' : '观察估值'} ${priceLabel(details.price)} · 基准 ${escapeHtml(details.baselineDate || '—')} ${priceLabel(details.baselinePrice)}</div>
+      ${isSpecialFund ? '<div class="text-muted">组合按已确认净值计价</div>' : ''}
       ${list ? '<ul>' + list + '</ul>' : ''}
       ${missing ? '<div class="text-muted">缺失成分 ' + missing + '</div>' : ''}
     </div>`;

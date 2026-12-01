@@ -115,3 +115,37 @@ test('listed fund details distinguish NAV dates, IOPV times and cross-date marke
   `);
   assert.match(stock, /确认收盘价日期 2026-12-01/);
 });
+
+test('018147 separates observed contributions from confirmed-NAV market value', () => {
+  const run = cockpit();
+  const detail = run(`
+    const holding = { id: 'fund', code: '018147', channel: '场外', shares: 10, avgCost: 1 };
+    state.valuations.fund = {
+      confirmed_nav_date: '2026-11-30',
+      intraday: { price: 1.2, date: '2026-11-30', method: 'nav', fallback: true },
+      estimateDetails: {
+        partial: true, observedAt: '2026-12-01T07:01:08+00:00', overnightStatus: 'overnight',
+        price: 1.25, coverage: 0.1, baselinePrice: 1.2, baselineDate: '2026-11-30',
+        contributions: [{
+          symbol: 'TSM', kind: 'asset', weight: 0.1, contribution: 0.005,
+          source: 'Alpaca 夜盘指示性报价', timestamp: '2026-12-01T07:01:03+00:00',
+          fxTimestamp: '2026-12-01T07:01:05+00:00'
+        }]
+      }
+    };
+    const metrics = getHoldingMetrics(holding);
+    renderValuationDetail(holding, metrics);
+  `);
+  assert.equal(run('metrics.value'), 12);
+  assert.match(detail, /估算更新 2026-12-01 15:01:08（北京时间） · Alpaca 夜盘指示性报价可用/);
+  assert.match(detail, /部分贡献对应净值 1\.2500/);
+  assert.match(detail, /组合按已确认净值计价/);
+  assert.match(detail, /Alpaca 夜盘指示性报价 2026-12-01T07:01:03\+00:00 · 汇率 2026-12-01T07:01:05\+00:00/);
+
+  const unconfigured = run(`
+    state.valuations.fund.estimateDetails = { overnightStatus: 'unconfigured', coverage: 0, partial: true };
+    renderValuationDetail(holding, getHoldingMetrics(holding));
+  `);
+  assert.match(unconfigured, /Alpaca 未配置/);
+  assert.doesNotMatch(unconfigured, /估算更新/);
+});
