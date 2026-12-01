@@ -510,6 +510,47 @@ function quoteLabel(quote) {
     .filter(Boolean).map(escapeHtml).join(' · ');
 }
 
+function overnightStatusLabel(status) {
+  const labels = {
+    unconfigured: 'Alpaca 未配置',
+    boats: 'Alpaca BOATS 报价可用',
+    overnight: 'Alpaca 夜盘指示性报价可用',
+    no_fresh_quotes: 'Alpaca 暂无新鲜有效报价',
+    unavailable: 'Alpaca 报价暂不可用',
+    refreshing: '夜盘行情刷新中'
+  };
+  return Object.hasOwn(labels, status) ? labels[status] : '';
+}
+
+function beijingObservationTime(timestamp) {
+  const date = new Date(Date.parse(timestamp));
+  return Number.isFinite(date.getTime()) ? date.toLocaleString('sv-SE', { timeZone: 'Asia/Shanghai' }) : '';
+}
+
+function renderIntradayReference(details) {
+  const status = overnightStatusLabel(details?.overnightStatus);
+  if (!details?.partial || !Number.isFinite(details.price) || details.price <= 0) {
+    const referenceStatus = details?.overnightStatus === 'refreshing' ? '盘中参考净值计算中'
+      : ['暂无盘中参考净值', status].filter(Boolean).join(' · ');
+    return `<div class="text-[11px] text-muted">${escapeHtml(referenceStatus)}</div>`;
+  }
+
+  const overnightCount = asArray(details.contributions).filter(row =>
+    row?.kind === 'asset' && ['Alpaca BOATS', 'Alpaca 夜盘指示性报价'].includes(row.source)).length;
+  const observation = beijingObservationTime(details.observedAt);
+  const coverage = Number.isFinite(details.coverage) ? details.coverage * 100 : NaN;
+  return `<div class="text-[11px]">
+    <div class="flex flex-wrap items-baseline gap-x-3">
+      <span class="font-semibold text-main">盘中参考净值 <span class="mono">${priceLabel(details.price)}</span></span>
+      <span class="text-muted">季报资产覆盖 ${fmtPct(coverage, false)}</span>
+    </div>
+    <div class="flex flex-wrap gap-x-3 text-muted">
+      <span>夜盘计入 ${overnightCount} 项</span>
+      ${observation ? `<span>更新 ${escapeHtml(observation.slice(5, 19))}（北京时间）</span>` : ''}
+    </div>
+  </div>`;
+}
+
 function renderValuationDetail(h, m) {
   const etf = m.record?.etfMeta;
   const confirmed = m.record?.confirmed;
@@ -535,20 +576,8 @@ function renderValuationDetail(h, m) {
   }
   if (details) {
     const isSpecialFund = h.code === '018147';
-    const overnightLabels = {
-      unconfigured: 'Alpaca 未配置',
-      boats: 'Alpaca BOATS 报价可用',
-      overnight: 'Alpaca 夜盘指示性报价可用',
-      no_fresh_quotes: 'Alpaca 暂无新鲜有效报价',
-      unavailable: 'Alpaca 报价暂不可用',
-      refreshing: '夜盘行情刷新中'
-    };
-    const overnightStatus = Object.hasOwn(overnightLabels, details.overnightStatus)
-      ? overnightLabels[details.overnightStatus] : '';
-    const observed = new Date(Date.parse(details.observedAt));
-    const observationTime = Number.isFinite(observed.getTime())
-      ? observed.toLocaleString('sv-SE', { timeZone: 'Asia/Shanghai' }) : '';
-    const observation = [observationTime && `估算更新 ${observationTime}（北京时间）`, overnightStatus]
+    const observationTime = beijingObservationTime(details.observedAt);
+    const observation = [observationTime && `估算更新 ${observationTime}（北京时间）`, overnightStatusLabel(details.overnightStatus)]
       .filter(Boolean).join(' · ');
     const list = asArray(details.contributions).map(c => `<li class="p-2">
       <div>${escapeHtml(c.symbol)} · ${c.kind === 'futures' ? '名义敞口' : '权重'} ${fmtPct(c.weight * 100, false)} · 贡献 ${fmtPct(c.contribution * 100)}</div>
@@ -810,6 +839,8 @@ function renderHoldingsTable(summary) {
 
 function renderLeafRow(h, totalValue, isChild) {
   const m = getHoldingMetrics(h);
+  const showReference = h.code === '018147' && state.valuationBasis === 'intraday' && !state.demo;
+  const usesConfirmedNav = showReference && m.quote?.fallback && m.quote?.method === 'nav' && Number.isFinite(m.price);
   const weight = totalValue > 0 ? (m.value / totalValue) * 100 : NaN;
   const dca = getDcaForHolding(h.id);
   const channelBadge = h.channel === '场内'
@@ -848,11 +879,14 @@ function renderLeafRow(h, totalValue, isChild) {
                 定投 · ${escapeHtml(dca.freq)}${escapeHtml(dca.dayLabel)} ${fmtMoneyInt(dca.amount)}
               </button>` : ''}
           </div>
-          <div class="flex items-center gap-2 text-[11px]">
+          <div class="flex items-center text-[11px] ${showReference ? 'flex-wrap gap-1' : 'gap-2'}">
             <span class="mono text-faint">${escapeHtml(h.code)}${accountSuffix(h)}</span>
-            <span class="mono ${freshColor}">${quoteLabel(m.quote)}</span>
-            <span class="text-faint hidden sm:inline">估值 <span class="mono">${priceLabel(m.price)}</span></span>
+            ${usesConfirmedNav
+              ? `<span class="text-muted">市值按确认净值 <span class="mono">${priceLabel(m.price)}</span>${m.quote.date ? ' · ' + escapeHtml(m.quote.date) : ''}${m.quote.stale || m.quote.freshness === 'qdii_lag' ? ' · 滞后' : ''}</span>`
+              : `<span class="mono ${freshColor}">${quoteLabel(m.quote)}</span>
+                 <span class="text-faint hidden sm:inline">估值 <span class="mono">${priceLabel(m.price)}</span></span>`}
           </div>
+          ${showReference ? renderIntradayReference(m.record?.estimateDetails) : ''}
         </div>
       </td>
       <td class="py-3 px-2 text-right">

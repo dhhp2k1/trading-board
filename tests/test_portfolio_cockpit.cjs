@@ -157,3 +157,70 @@ test('018147 separates observed contributions from confirmed-NAV market value', 
   assert.match(unconfigured, /Alpaca 未配置/);
   assert.doesNotMatch(unconfigured, /估算更新/);
 });
+
+test('018147 main holdings row shows a reference without changing confirmed NAV amounts', () => {
+  const run = cockpit();
+  run(`
+    const fund = { id: 'class-c', code: '018147', name: '建信新兴市场混合 C', channel: '场外',
+      shares: 100, avgCost: 1, underlyingId: '新兴市场', assetClass: '股票' };
+    state.holdings = [fund, { ...fund, id: 'class-a', code: '539002', name: '建信新兴市场混合 A', shares: 10 }];
+    const confirmed = { price: 1.627, previous: 1.6, date: '2026-11-30', method: 'nav', freshness: 'confirmed' };
+    const reference = {
+      partial: true, price: 1.6392, coverage: 0.6928, observedAt: '2026-12-01T07:01:08+00:00',
+      overnightStatus: 'overnight',
+      contributions: [
+        { kind: 'asset', source: 'Alpaca 夜盘指示性报价' },
+        { kind: 'asset', source: '雅虎行情' },
+        { kind: 'futures', source: '雅虎行情' }
+      ]
+    };
+    state.valuations['class-c'] = {
+      confirmed, intraday: { ...confirmed, previous: null, fallback: true }, estimateDetails: reference
+    };
+    state.valuations['class-a'] = {
+      confirmed: { ...confirmed, price: 2 }, intraday: { ...confirmed, price: 2, previous: null, fallback: true },
+      estimateDetails: { ...reference, price: 9.8765 }
+    };
+    state.mergeUnderlying = false;
+    function renderTable() {
+      renderHoldingsTable(getPortfolioSummary());
+      return document.getElementById('holdings-tbody').innerHTML;
+    }
+  `);
+  const table = () => run('renderTable()');
+  const direct = table();
+  assert.match(direct, /市值按确认净值 <span class="mono">1\.6270<\/span> · 2026-11-30/);
+  assert.match(direct, /flex flex-wrap items-baseline gap-x-3">\s*<span class="font-semibold text-main">盘中参考净值 <span class="mono">1\.6392/);
+  assert.match(direct, /季报资产覆盖 69\.28%/);
+  assert.match(direct, /夜盘计入 1 项/);
+  assert.match(direct, /更新 12-01 15:01:08（北京时间）/);
+  assert.match(direct, /¥162\.70/);
+  assert.match(direct, /\+¥62\.70/);
+  assert.doesNotMatch(direct, /9\.8765|¥163\.92/);
+  assert.equal(run('getPortfolioSummary().totalValue'), 182.7);
+  assert.equal(run('getPortfolioSummary().comparable'), 0);
+
+  run('state.mergeUnderlying = true;');
+  assert.doesNotMatch(table(), /盘中参考净值/);
+  run("state.expandedGroups.add('新兴市场');");
+  const expanded = table();
+  assert.equal((expanded.match(/盘中参考净值/g) || []).length, 1);
+  assert.match(expanded, /¥182\.70/);
+  assert.match(expanded, /1\.6392/);
+
+  run('state.privacy = true;');
+  const privateRow = table();
+  assert.match(privateRow, /1\.6392/);
+  assert.doesNotMatch(privateRow, /¥162\.70|¥62\.70|¥182\.70/);
+  run("state.privacy = false; state.valuationBasis = 'confirmed';");
+  assert.doesNotMatch(table(), /盘中参考净值|夜盘计入|季报资产覆盖|市值按确认净值/);
+
+  run(`
+    state.valuationBasis = 'intraday';
+    state.valuations['class-c'].estimateDetails = { partial: true, price: 0, overnightStatus: 'unconfigured' };
+  `);
+  assert.match(table(), /暂无盘中参考净值 · Alpaca 未配置/);
+  assert.doesNotMatch(table(), /1\.6392|0\.0000|夜盘计入/);
+  run("state.valuations['class-c'].estimateDetails = { partial: true, overnightStatus: 'refreshing' };");
+  assert.match(table(), /盘中参考净值计算中/);
+});
