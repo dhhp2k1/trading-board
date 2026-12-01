@@ -23,7 +23,9 @@ const portfolioApi = {
     }
     if (!response.ok) {
       const detail = result?.error ?? result?.message ?? body.trim();
-      throw new Error(detail || '请求失败（' + response.status + '）');
+      const error = new Error(detail || '请求失败（' + response.status + '）');
+      error.status = response.status;
+      throw error;
     }
     if (result === undefined) {
       throw new Error('接口返回了无效的 JSON · ' + (body.trim() || '空响应'));

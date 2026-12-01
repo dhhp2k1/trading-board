@@ -215,6 +215,9 @@ def _sox_hourly_values(hourly, nav_date, now):
     if baseline is None:
         return None, None
     finished, close = baseline
+    # Missing late-session bars cannot substitute for this session's close.
+    if end - finished >= 3600:
+        return None, None
     session_end = datetime.fromtimestamp(end, timezone.utc)
     return _market_ratio(meta, close, session_end, now), datetime.fromtimestamp(finished, timezone.utc)
 

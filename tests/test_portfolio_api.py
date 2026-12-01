@@ -53,6 +53,33 @@ class PortfolioApiTests(TestCase):
         self.assertEqual(result["preferences"]["theme"], "dark")
         self.assertEqual(self.call("GET", "/api/portfolio/valuations"), (200, {"valuations": {}}))
 
+    def test_confirmed_valuation_returns_nav_history_over_http(self):
+        self.ledger.mutate("transactions", {
+            "asset": {"id": "fund", "code": "000001", "symbol": "000001",
+                      "name": "基金", "channel": "场外"},
+            "date": "2026-11-01", "side": "buy", "shares": 10, "price": 1,
+        })
+
+        def http(url, **kwargs):
+            if "lsjz" in url:
+                return json.dumps({"Data": {"LSJZList": [
+                    {"FSRQ": "2026-11-27", "DWJZ": "1.25"},
+                    {"FSRQ": "2026-11-26", "DWJZ": "1.20"},
+                    {"FSRQ": "2026-11-28", "DWJZ": "-"},
+                    {"FSRQ": "invalid", "DWJZ": "2"},
+                    {"FSRQ": "2099-01-01", "DWJZ": "2"},
+                ]}})
+            self.assertIn("fundgz", url)
+            return "jsonpgz();"
+
+        with patch("server.http_get", side_effect=http) as fetch:
+            for _ in range(2):
+                status, result = self.call("GET", "/api/portfolio/valuations")
+                self.assertEqual(status, 200)
+                confirmed = result["valuations"]["fund"]["confirmed"]
+                self.assertEqual(confirmed["navHistory"], [["2026-11-26", 1.2], ["2026-11-27", 1.25]])
+            self.assertEqual(fetch.call_count, 2)
+
     def test_foreign_origins_cannot_read_or_write(self):
         for method, resource, payload in (
             ("GET", "/api/portfolio", None),

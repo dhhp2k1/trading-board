@@ -177,14 +177,49 @@ class PortfolioMarketTests(unittest.TestCase):
         self.assertIsNone(row["confirmed_nav_date"])
         self.assertIsNone(row["etfMeta"])
 
+    def test_nav_history_filters_and_limits_already_fetched_fallback_rows(self):
+        requested = []
+        days = [f"2026-11-{day:02d}" for day in range(19, 31)]
+        entries = [
+            {"x": int(datetime.fromisoformat(day).replace(tzinfo=market.BJ).timestamp() * 1000),
+             "y": price}
+            for day, price in [
+                *[(day, 1.2) for day in reversed(days)],
+                ("2026-11-28", 0), ("2026-11-29", 1.3), ("2026-12-02", 1.4),
+            ]
+        ]
+
+        def http(url, **kwargs):
+            requested.append(url)
+            if "lsjz" in url:
+                return "{}"
+            if "pingzhongdata" in url:
+                return f"var Data_netWorthTrend = {json.dumps([*entries, {'x': None, 'y': 2}])};"
+            self.fail(url)
+
+        point = market._nav("000051", http, self.now)
+        self.assertEqual(len(requested), 2)
+        expected = [[day, 1.3 if day == "2026-11-29" else 1.2] for day in days[-8:]]
+        self.assertEqual(point["navHistory"], expected)
+        self.assertEqual(point["date"], expected[-1][0])
+        self.assertEqual(point["previous"], expected[-2][1])
+
     def test_public_estimate_priority(self):
         self.estimates = True
         row = self.valuations([self.fund])["otc"]
         self.assertEqual(row["intraday"]["method"], "public-estimate")
         self.assertEqual(row["intraday"]["price"], 1.22)
 
-    def test_single_day_only_when_exact_close_missing(self):
+    def test_missing_multi_day_baseline_falls_back_to_confirmed_nav(self):
         self.prices.pop(0)
+        point = self.valuations([self.fund])["otc"]["intraday"]
+        self.assertEqual(point["method"], "nav")
+        self.assertTrue(point["fallback"])
+        self.assertIsNone(point["previous"])
+
+    def test_single_day_only_when_nav_matches_previous_session(self):
+        self.nav_date = "2026-11-30"
+        self.prices = [("2026-11-27", 4)]
         point = self.valuations([self.fund])["otc"]["intraday"]
         self.assertEqual(point["method"], "etf-single-day")
         self.assertTrue(point["incomplete"])
@@ -203,6 +238,19 @@ class PortfolioMarketTests(unittest.TestCase):
         self.assertTrue(rows["listed"]["confirmed"]["stale"])
         self.assertTrue(rows["listed"]["intraday"]["stale"])
         self.assertTrue(rows["otc"]["confirmed"]["stale"])
+
+    def test_newer_completed_close_supersedes_old_market_quote(self):
+        self.valuations([self.etf, self.fund])
+        self.now += timedelta(days=1)
+        self.market_quote = False
+        self.prices[-1] = ("2026-12-01", 4.5)
+        rows = self.valuations([self.etf, self.fund])
+        self.assertEqual(rows["listed"]["intraday"]["method"], "close")
+        self.assertEqual(rows["listed"]["intraday"]["date"], "2026-12-01")
+        self.assertEqual(rows["listed"]["intraday"]["price"], 4.5)
+        self.assertIsNone(rows["listed"]["etfMeta"]["iopv"])
+        self.assertEqual(rows["otc"]["intraday"]["date"], "2026-12-01")
+        self.assertAlmostEqual(rows["otc"]["intraday"]["price"], 1.2 * (1 + (4.5 / 4 - 1) * .95))
 
     def test_missing_market_uses_completed_close_without_comparable_baseline(self):
         self.market_quote = False

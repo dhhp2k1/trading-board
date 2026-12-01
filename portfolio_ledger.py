@@ -422,7 +422,9 @@ class Ledger:
         with localcontext() as context:
             context.prec = 100
             computed_amount = shares * price
-        recorded_amount = fields.get("amount") if archived or fields.get("amountExplicit") else None
+        keep_archived_amount = old.get("archived") and shares == old["shares"] and price == old["price"]
+        recorded_amount = (fields.get("amount") if
+                           archived or keep_archived_amount or fields.get("amountExplicit") else None)
         amount = decimal(recorded_amount, "成交金额", positive=True) if recorded_amount is not None else computed_amount
         rows[identifier] = {
             "id": identifier, "holdingId": asset["id"], "date": day(fields.get("date")).isoformat(),

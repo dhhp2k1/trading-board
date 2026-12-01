@@ -1867,6 +1867,7 @@ function fillMiniGroups() {
 function setMini(on) {
   MINI = on;
   document.body.classList.toggle("mini", on);
+  window.dispatchEvent(new CustomEvent("board:mini", { detail: on }));
   document.title = on ? "交易看板 · 小窗" : "交易看板";
   history.replaceState(null, "", on ? "/?mini=1" : "/");
   if (on) { fillMiniGroups(); pinUI(); }

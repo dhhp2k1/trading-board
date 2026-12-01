@@ -6,23 +6,208 @@ const { createContext, runInContext } = require('node:vm');
 
 const source = readFileSync(join(__dirname, '../static/portfolio/cockpit.js'), 'utf8');
 
-function cockpit() {
+function cockpit(search = '') {
   const nodes = new Map();
+  const messages = [];
+  const listeners = {};
+  const origin = 'http://127.0.0.1:8765';
+  const parent = { postMessage: (data, target) => messages.push({ data, target }) };
+  const window = { parent, location: { origin, search }, addEventListener: (name, cb) => { listeners[name] = cb; } };
   const document = {
+    documentElement: { dataset: {} },
     addEventListener() {},
     getElementById(id) {
-      if (!nodes.has(id)) nodes.set(id, {});
+      if (!nodes.has(id)) nodes.set(id, { classList: { toggle() {} }, dataset: {}, setAttribute() {} });
       return nodes.get(id);
     }
   };
   const context = createContext({
     document,
+    window,
+    URLSearchParams,
     portfolioApi: { call: () => new Promise(() => {}) },
     setInterval() {}
   });
   runInContext(source, context);
-  return code => runInContext(code, context);
+  const run = code => runInContext(code, context);
+  run.messages = messages;
+  run.receive = (data, overrides = {}) => listeners.message({ data, origin, source: parent, ...overrides });
+  return run;
 }
+
+test('embedded portfolio reports independently scoped amounts, coverage, sort fields and NAV history', () => {
+  const run = cockpit('?embed=1&theme=dark&color=intl&privacy=0');
+  run(`
+    useSnapshot({}, true);
+    state.holdings = [
+      { id: 'a', code: '018147', name: '场外标的', channel: '场外', shares: 10, avgCost: 2 },
+      { id: 'b', code: '510300', symbol: 'sh510300', name: '场内标的', channel: '场内', shares: 5, avgCost: 10 },
+      { id: 'c', code: '000001', name: '无行情', channel: '场内', shares: 1, avgCost: 1 }
+    ];
+    state.valuations = {
+      a: { intraday: { price: 3, previous: 2 }, confirmed: { navHistory: [['2026-11-30', 3], ['bad', null]] } },
+      b: { intraday: { price: 4, previous: 3, fallback: true } }
+    };
+    renderAll();
+  `);
+  const latest = () => JSON.parse(JSON.stringify(run.messages.at(-1).data));
+  const summary = latest();
+  assert.equal(summary.type, 'portfolio-summary');
+  assert.equal(summary.value, 50);
+  assert.equal(summary.pnl, -20);
+  assert.equal(summary.floatingPnl, -20);
+  assert.equal(summary.covered, 2);
+  assert.equal(summary.total, 3);
+  assert.equal(summary.dailyPnl, 10);
+  assert.equal(summary.comparable, 1);
+  assert.equal(summary.basis, 'intraday');
+  assert.deepEqual(summary.positions.map(h => [h.id, h.weight, h.pnl, h.value]), [
+    ['a', 60, 10, 30], ['b', 40, -30, 20], ['c', null, null, null]
+  ]);
+  assert.deepEqual(summary.positions[0].navHistory, [['2026-11-30', 3]]);
+  assert.equal(summary.positions[1].navHistory, undefined);
+  assert.equal(summary.positions[0].dailyPnl, 10);
+  assert.equal(summary.positions[1].dailyPnl, null);
+  assert.equal(run.messages.at(-1).target, 'http://127.0.0.1:8765');
+  assert.match(run("document.getElementById('holdings-tbody').innerHTML"), /看图/);
+  run("selectPortfolioHolding('a')");
+  assert.deepEqual(latest(), { type: 'portfolio-select', id: 'a', code: '018147', name: '场外标的', channel: '场外', symbol: '018147' });
+  run(`
+    state.holdings.push({ ...state.holdings[1], id: 'second-account' });
+    selectPortfolioHolding('second-account');
+    state.holdings.pop();
+  `);
+  assert.deepEqual(latest(), { type: 'portfolio-select', id: 'second-account', code: '510300', name: '场内标的', channel: '场内', symbol: 'sh510300' });
+  run.receive({ type: 'portfolio-settings', privacy: true }, { origin: 'https://example.org' });
+  run.receive({ type: 'portfolio-settings', privacy: true }, { source: {} });
+  assert.equal(run('state.privacy'), false);
+  run.receive({ type: 'portfolio-settings', theme: 'light', color: 'cn', privacy: true });
+  assert.equal(run('document.documentElement.dataset.theme'), 'light');
+  assert.equal(run('document.documentElement.dataset.color'), 'cn');
+  const privateSummary = latest();
+  assert.equal(privateSummary.pnl, null);
+  assert.equal(privateSummary.value, null);
+  assert.equal(privateSummary.dailyPnl, null);
+  assert.equal(privateSummary.positions[0].weight, null);
+  assert.deepEqual(privateSummary.positions[0].navHistory, [['2026-11-30', 3]]);
+  run('togglePrivacy()');
+  assert.deepEqual(latest(), { type: 'portfolio-settings', privacy: false });
+});
+
+test('embedded boot masks amounts while loading and defaults to ledger privacy', async () => {
+  const run = cockpit('?embed=1');
+  assert.equal(run('state.privacy'), true);
+  assert.equal(run("document.getElementById('btn-privacy').disabled"), true);
+  run(`
+    const writes = [];
+    portfolioApi.call = (path, payload) => { writes.push({ path, payload }); return Promise.resolve(); };
+    const initialLedger = {
+      holdings: [{ id: 'private', code: '000001', name: '持仓', shares: 10, avgCost: 2 }]
+    };
+    useSnapshot({
+      ...initialLedger, preferences: { privacy: false }
+    }, true);
+    state.valuations.private = { intraday: { price: 5, previous: 4 } };
+    renderAll();
+  `);
+  const summaries = () => run.messages.filter(({ data }) => data.type === 'portfolio-summary').map(({ data }) => data);
+  assert.equal(summaries()[0].value, null);
+  assert.equal(summaries().at(-1).value, 50);
+  assert.equal(summaries().at(-1).positions[0].shares, 10);
+  assert.match(run("document.getElementById('holdings-tbody').innerHTML"), /¥50\.00/);
+  run('switchWorkspaceMode()');
+  assert.equal(run('state.demo'), false);
+  await run('togglePrivacy(); preferenceWrites;');
+  assert.equal(summaries().at(-1).value, null);
+  assert.deepEqual(JSON.parse(run('JSON.stringify(writes)')), [
+    { path: '/preferences', payload: { privacy: true } }
+  ]);
+  run.receive({ type: 'portfolio-settings', color: 'intl' });
+  assert.equal(summaries().at(-1).value, null);
+  run('useSnapshot({ ...initialLedger, preferences: { privacy: true } }, true); renderAll();');
+  assert.equal(summaries().at(-1).value, null);
+  run.receive({ type: 'portfolio-settings', privacy: false });
+  assert.equal(summaries().at(-1).value, 50);
+  run.receive({ type: 'portfolio-settings', privacy: true });
+  assert.equal(summaries().at(-1).value, null);
+  assert.equal(run('writes.length'), 1);
+});
+
+test('an explicit parent privacy override received before the ledger is applied after loading', () => {
+  const run = cockpit('?embed=1');
+  run.receive({ type: 'portfolio-settings', privacy: false });
+  assert.equal(run('state.privacy'), true);
+  run('useSnapshot({ preferences: { privacy: true } }, true);');
+  assert.equal(run('state.privacy'), false);
+});
+
+test('replacing a ledger discards old valuation responses even when a holding ID is reused', async () => {
+  const run = cockpit('?embed=1');
+  await run(`
+    const requests = [];
+    const makeHolding = name => ({ id: 'same', code: '510300', name, channel: '场内', shares: 5, avgCost: 1 });
+    state.ready = true;
+    state.holdings = [makeHolding('旧标的')];
+    state.valuations = { same: { intraday: { price: 4 } } };
+    portfolioApi.call = path => path === '/import' ? Promise.resolve({ holdings: [makeHolding('新标的')] })
+      : new Promise(resolve => requests.push(resolve));
+    const oldRefresh = refreshValuations();
+    persist('import', {});
+  `);
+  assert.equal(run('requests.length'), 2);
+  assert.equal(run('getPortfolioSummary().covered'), 0);
+  await run(`requests[0]({ valuations: { same: { intraday: { price: 4 } } } }); oldRefresh;`);
+  assert.equal(run('getPortfolioSummary().covered'), 0);
+  await run(`requests[1]({ valuations: { same: { intraday: { price: 2 } } } }); Promise.resolve();`);
+  assert.equal(run('getPortfolioSummary().totalValue'), 10);
+});
+
+test('a slow import preview cannot overwrite the most recently selected file', async () => {
+  const run = cockpit();
+  const flow = run(`
+    state.ready = true;
+    const requests = new Map();
+    portfolioApi.call = (path, payload) => new Promise(resolve => requests.set(payload.data.name, resolve));
+    const dialog = document.getElementById('import-dialog');
+    dialog.showModal = () => { dialog.open = true; };
+    function preview(name) {
+      return previewLedgerImport({ files: [{ text: async () => JSON.stringify({ name }) }] });
+    }
+    (async () => {
+      const older = preview('older');
+      await Promise.resolve();
+      await Promise.resolve();
+      const newer = preview('newer');
+      await Promise.resolve();
+      await Promise.resolve();
+      requests.get('newer')({ revision: 2, holdings: [{}] });
+      await newer;
+      requests.get('older')({ revision: 1, holdings: [{}, {}] });
+      await older;
+    })();
+  `);
+  await flow;
+  assert.equal(run('pendingImport.revision'), 2);
+  assert.equal(run('pendingImport.data.name'), 'newer');
+  assert.match(run("document.getElementById('import-summary').textContent"), /^1 项持仓/);
+});
+
+test('ledger transactions only offer matching DCA plans and clear them for snapshots', () => {
+  const run = cockpit();
+  run(`
+    state.dcaPlans = [{ id: 'one', holdingId: 'a' }, { id: 'two', holdingId: 'b' }];
+    document.getElementById('ltx-holding').value = 'a';
+    document.getElementById('ltx-dca').value = 'two';
+    updateLedgerAction('买入');
+  `);
+  const plan = run("document.getElementById('ltx-dca')");
+  assert.match(plan.innerHTML, /value="one"/);
+  assert.doesNotMatch(plan.innerHTML, /value="two"/);
+  assert.equal(plan.value, '');
+  run("updateLedgerAction('snapshot')");
+  assert.equal(plan.disabled, true);
+  assert.equal(run("document.getElementById('ltx-fee').disabled"), true);
+});
 
 test('merged holdings use separate valuation and daily coverage', () => {
   const run = cockpit();
@@ -43,7 +228,7 @@ test('merged holdings use separate valuation and daily coverage', () => {
   const merged = run("document.getElementById('holdings-tbody').innerHTML");
   assert.match(merged, /¥100\.00/);
   assert.match(merged, /估值覆盖 2\/3/);
-  assert.match(merged, /收益覆盖 2\/3/);
+  assert.match(merged, /浮盈覆盖 2\/3/);
   assert.match(merged, /可比较 1\/3/);
   assert.match(merged, /总持仓成本 ¥84\.00/);
   assert.match(merged, /\+¥30\.00/);
@@ -67,7 +252,7 @@ test('merged holdings use separate valuation and daily coverage', () => {
     renderHoldingsTable(getPortfolioSummary());
   `);
   const complete = run("document.getElementById('holdings-tbody').innerHTML");
-  assert.doesNotMatch(complete, /估值覆盖|收益覆盖|可比较/);
+  assert.doesNotMatch(complete, /估值覆盖|浮盈覆盖|可比较/);
   assert.match(complete, /¥0\.00/);
 });
 

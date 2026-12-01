@@ -5,14 +5,15 @@
 <title>交易看板</title>
 <link rel="icon" href="img/logo.svg" type="image/svg+xml">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<link rel="stylesheet" href="style.css?v=0.8.22">
+<link rel="stylesheet" href="style.css?v=0.8.22-terminal">
 <link rel="stylesheet" href="news.css?v=0.8.18">
 <link rel="stylesheet" href="ecocal.css?v=0.8.18">
+<link rel="stylesheet" href="terminal-portfolio.css">
 </head>
 <body>
 <div id="topbar">
   <button id="btnMini" class="minibtn" title="切换成置顶的迷你自选小窗（可随时切回）">▣ 小窗</button>
-  <button type="button" class="minibtn" onclick="location.href='/portfolio'">持仓驾驶舱</button>
+  <button id="returnPortfolio" type="button" class="minibtn" hidden>返回组合</button>
   <span id="ver" class="ver" title="版本"></span>
   <button id="updBtn" class="upd" style="display:none" onclick="doUpdate()"></button>
   <div class="cmd">
@@ -27,6 +28,20 @@
 
 <main>
   <aside id="left" class="panel">
+    <div id="terminalModes" class="tabs" role="group" aria-label="左栏视图" hidden>
+      <button id="modeWatch" type="button" aria-pressed="true">自选</button>
+      <button id="modeHoldings" type="button" aria-pressed="false">持仓</button>
+    </div>
+    <section id="terminalHoldings" hidden aria-label="组合持仓">
+      <div id="terminalSummary" aria-live="polite"></div>
+      <div class="terminal-holdings-scroll">
+        <table aria-label="持仓列表">
+          <thead><tr><th scope="col">标的</th><th scope="col" aria-sort="descending"><button type="button" data-portfolio-sort="weight">仓位占比</button></th><th scope="col"><button type="button" data-portfolio-sort="pnl">本期盈亏</button></th></tr></thead>
+          <tbody id="terminalHoldingRows"></tbody>
+        </table>
+        <p id="terminalHoldingStatus" role="status"></p>
+      </div>
+    </section>
     <div class="ph panel-heading watch-heading" id="watchHeading">自选监控 <span id="watchCount"></span></div>
     <div id="miniBar" class="pywebview-drag-region">
       <img src="img/logo.svg" alt="" class="pywebview-drag-region">
@@ -110,6 +125,23 @@
       <div id="chart"></div>
     </div>
     <div id="legend" class="muted"></div>
+  </section>
+
+  <section id="terminalPortfolio" class="panel" hidden aria-label="组合总览">
+    <div class="ph panel-heading">
+      <span>组合总览</span>
+      <button id="terminalPortfolioDetails" type="button" aria-expanded="false" aria-controls="terminalDetails">组合详情</button>
+    </div>
+    <div class="terminal-workspace">
+      <iframe id="terminalCockpit" title="持仓驾驶舱"></iframe>
+      <aside id="terminalDetails" hidden aria-labelledby="terminalDetailTitle">
+        <div class="terminal-detail-heading">
+          <strong id="terminalDetailTitle"></strong>
+          <button id="terminalCloseDetails" type="button">返回组合表</button>
+        </div>
+        <div id="terminalDetailBody"></div>
+      </aside>
+    </div>
   </section>
 
   <aside id="right" class="panel">
@@ -250,12 +282,13 @@
 <script src="klinecharts-9.8.12.js"></script>
 <script src="main-chart.js?v=0.8.21"></script>
 <script src="chart-drawings.js?v=klinechart"></script>
-<script src="app.js?v=0.8.22"></script>
+<script src="app.js?v=0.8.22-terminal"></script>
 <script src="group-brief.js"></script>
 <script src="etf-peers.js?v=0.8.19"></script>
 <script src="intraday-context.js?v=klinechart"></script>
 <script src="chart-guide.js?v=0.8.20" onerror="void 0"></script>
 <script src="news.js?v=0.8.18" onerror="void 0"></script>
 <script src="ecocal.js?v=0.8.18" onerror="void 0"></script>
+<script defer src="terminal-portfolio.js"></script>
 </body>
 </html>

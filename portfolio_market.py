@@ -146,14 +146,20 @@ def _nav(code, http_get, now):
                         referer="https://fund.eastmoney.com/", timeout=3)
         match = re.search(r"Data_netWorthTrend\s*=\s*(\[.*?\]);", text, re.DOTALL)
         if match:
-            entries = json.loads(match[1])[-12:]
-            nav_rows = _rows(((datetime.fromtimestamp(row["x"] / 1000, BJ).date().isoformat(),
-                               row.get("y")) for row in entries), now)
+            entries = []
+            for row in json.loads(match[1]):
+                try:
+                    stamp = datetime.fromtimestamp(row["x"] / 1000, BJ)
+                except (KeyError, OSError, OverflowError, TypeError, ValueError):
+                    continue
+                entries.append((stamp.date().isoformat(), row.get("y")))
+            nav_rows = _rows(entries, now)
     if not nav_rows:
         return None
     day, price = nav_rows[-1]
     return _quote(price, nav_rows[-2][1] if len(nav_rows) > 1 else None, day, None,
-                  "天天基金单位净值", "nav", qdii=qdii)
+                  "天天基金单位净值", "nav", qdii=qdii,
+                  navHistory=[[day, price] for day, price in nav_rows[-8:]])
 
 
 def _public_estimate(code, http_get, now):
@@ -250,6 +256,14 @@ def _proxy(nav, quote, rows, holding, reference, stale, now):
     if exposure is None or not 0 <= exposure <= 1:
         exposure = .95
     method = "etf-proxy" if baseline else "etf-single-day"
+    # A single-session return can only be applied to the preceding session's NAV.
+    if not baseline:
+        if quote["method"] != "market":
+            return None
+        quote_day = date.fromisoformat(quote["date"])
+        previous_day = _expected_close(datetime.combine(quote_day, time(14), BJ))
+        if nav["date"] != previous_day:
+            return None
     price_base = baseline or quote["previous"]
     if not price_base:
         return None
@@ -375,6 +389,15 @@ def valuations(holdings, *, get_quotes, http_get, db_path, now=None, special_est
         market, stale_market = resolve("market", symbol)
         history_rows, stale_history = resolve("close", symbol)
         rows = _completed(history_rows["rows"], now) if history_rows else []
+        close = None
+        if rows:
+            day, price = rows[-1]
+            previous = rows[-2][1] if len(rows) > 1 else None
+            close = _quote(price, previous, day, f"{day} 15:00:00+08:00",
+                           history_rows["source"], "close", freshness="confirmed",
+                           stale=stale_history or day < _expected_close(now))
+            if market and _stamp(market["timestamp"]) < _stamp(close["timestamp"]):
+                market = None
         group = groups.get(symbol, {})
         qdii = bool(holding.get("qdii") or str(holding.get("code")) in SPECIAL_ESTIMATES or
                     "跨境" in group.get("market", ""))
@@ -404,13 +427,6 @@ def valuations(holdings, *, get_quotes, http_get, db_path, now=None, special_est
                 }
             if market:
                 intraday = {**market, "freshness": "realtime", "stale": _stale_stamp(market, stale_market, now)}
-            close = None
-            if rows:
-                day, price = rows[-1]
-                previous = rows[-2][1] if len(rows) > 1 else None
-                close = _quote(price, previous, day, f"{day} 15:00:00+08:00",
-                               history_rows["source"], "close", freshness="confirmed",
-                               stale=stale_history or day < _expected_close(now))
             if is_fund:
                 if unit_nav:
                     qdii = qdii or unit_nav.get("qdii", False)
@@ -445,8 +461,8 @@ def valuations(holdings, *, get_quotes, http_get, db_path, now=None, special_est
                     intraday = {**estimate, "freshness": "estimated",
                                 "stale": _stale_stamp(estimate, stale_estimate, now)}
                 if not intraday and not details and symbol:
-                    intraday = _proxy(nav, market, rows, holding, symbol,
-                                      stale_market or stale_nav or stale_history, now)
+                    intraday = _proxy(nav, market or close, rows, holding, symbol,
+                                      (stale_market if market else stale_history) or stale_nav, now)
         if not intraday and confirmed:
             intraday = {**confirmed, "previous": None, "fallback": True, "incomplete": True}
         result[key] = {"intraday": intraday, "confirmed": confirmed,

@@ -10,6 +10,84 @@ html[data-portfolio] :where(a) { color: inherit; text-decoration: inherit; }
 html[data-portfolio] :where(input, select, textarea) { background: transparent; }
 html[data-portfolio] :where(svg) { display: block; vertical-align: middle; }
 html[data-portfolio] [hidden] { display: none !important; }
+html[data-portfolio][data-embed="1"] :is(.portfolio-brand, .portfolio-back, #mode-switch) { display: none; }
+html[data-portfolio][data-board-theme] :is([onclick="toggleColorMode()"], [onclick="toggleTheme()"]) { display: none; }
+html[data-portfolio][data-embed="1"][data-board-theme] {
+  --up-bg: color-mix(in srgb, var(--up) 14%, transparent);
+  --down-bg: color-mix(in srgb, var(--down) 14%, transparent);
+}
+
+html[data-portfolio][data-embed="1"][data-theme] {
+  color-scheme: dark;
+  --bg-canvas: #000;
+  --bg-card: #000;
+  --bg-subtle: #12100b;
+  --bg-hover: #1a1409;
+  --border: #2a2a2a;
+  --border-strong: #544225;
+  --text-main: #f4a81d;
+  --text-muted: #bba784;
+  --text-faint: #a38e69;
+  --accent: #f4a81d;
+  --accent-soft: #241a09;
+  --ink-btn: #f4a81d;
+  --ink-btn-text: #000;
+  --bar-track: #211a0e;
+  --bar-fill: #8a6225;
+}
+
+html[data-portfolio][data-embed="1"][data-theme="light"] {
+  color-scheme: light;
+  --bg-canvas: #fbf5e9;
+  --bg-card: #fffaf0;
+  --bg-subtle: #f2e7d1;
+  --bg-hover: #eee0c5;
+  --border: #d9c7a7;
+  --border-strong: #a48c63;
+  --text-main: #492c02;
+  --text-muted: #665331;
+  --text-faint: #756143;
+  --accent: #784400;
+  --accent-soft: #f2e3c7;
+  --bar-track: #e8dbc0;
+}
+
+html[data-portfolio][data-embed="1"] :is(body, .mono) {
+  font-family: "Cascadia Mono", Consolas, "Microsoft YaHei", ui-monospace, monospace;
+}
+html[data-portfolio][data-embed="1"] body { font-size: 12px; }
+html[data-portfolio][data-embed="1"] :is(.card, .btn-outline, .btn-ink, .seg-wrap, .seg-active, .field-input) {
+  border-radius: 2px;
+  box-shadow: none;
+}
+html[data-portfolio][data-embed="1"] header { height: auto; }
+html[data-portfolio][data-embed="1"] header > div {
+  min-height: 36px;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding: 4px 8px;
+}
+html[data-portfolio][data-embed="1"] main { min-width: 0; padding: 8px; }
+html[data-portfolio][data-embed="1"] main > * + * { margin-top: 8px; }
+html[data-portfolio][data-embed="1"] main > section { gap: 8px; }
+html[data-portfolio][data-embed="1"] main > section > * { min-width: 0; }
+html[data-portfolio][data-embed="1"] #kpi-strip { grid-template-columns: minmax(0, 1fr); }
+html[data-portfolio][data-embed="1"] #kpi-strip .portfolio-summary-card { display: none; }
+html[data-portfolio][data-embed="1"] #kpi-strip > .card { padding: 6px 8px; }
+html[data-portfolio][data-embed="1"] .portfolio-holdings { min-width: 520px; }
+html[data-portfolio][data-embed="1"] .portfolio-holdings :is(th, td) { padding-block: 6px; }
+html[data-portfolio][data-embed="1"] .portfolio-holdings :is(th, td):last-child {
+  position: sticky;
+  right: 0;
+  z-index: 1;
+  background: var(--bg-card);
+  border-left: 1px solid var(--border);
+  white-space: nowrap;
+}
+@media (max-width: 639px) {
+  html[data-portfolio][data-embed="1"] header > div > div:first-child { display: none; }
+  html[data-portfolio][data-embed="1"] header > div > div:last-child { flex-wrap: wrap; }
+}
 
 /* ==========================================================================
    SWISS INSTITUTIONAL MINIMALISM — DESIGN TOKENS

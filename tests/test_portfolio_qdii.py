@@ -303,6 +303,14 @@ class QdiiContributionTests(TestCase):
                 self.assertEqual(row["timestamp"], self.now.isoformat())
                 self.assertAlmostEqual(row["contribution"], FUTURES["SOXZ26.CME"] * (9200 / 9082.5 - 1) * 1.01)
 
+    def test_sox_hourly_rejects_baseline_when_late_session_bars_are_missing(self):
+        day = "2026-11-27"
+        hourly = self.sox_hourly(day)
+        hourly["indicators"]["quote"][0]["volume"][3] = 0
+        result, requests = self.estimate_sox(day, hourly)
+        self.assertEqual(requests, ["SOXZ26.CME"])
+        self.assertIn("SOXZ26.CME（期货合约或基准不可用）", result["missing"])
+
     def test_sox_prefers_exact_day_daily_and_skips_nonsettlement_dates(self):
         day = "2026-11-27"
         result, requests = self.estimate_sox(day, self.sox_hourly(day), daily_day=day)

@@ -38,6 +38,22 @@ class PortfolioLedgerTest(unittest.TestCase):
         self.assertEqual(view["transactions"][0]["realizedPnl"], 7.25)
         self.assertEqual(self.ledger.export()["lots"][0]["cost"], "7.750")
 
+    def test_editing_archived_trade_note_preserves_booked_amount(self):
+        document = {
+            "holdings": [{**self.asset, "shares": 10, "totalCost": 20}],
+            "transactions": [{
+                "id": "historical", "holdingId": "fund", "side": "buy",
+                "date": "2026-11-01", "shares": 10, "price": 2, "amount": "19.99",
+            }],
+        }
+        preview = self.ledger.mutate("import", {"data": document})
+        self.ledger.mutate("import", {"data": document, "confirm": True,
+                                      "revision": preview["revision"]})
+        view = self.ledger.mutate("transactions", {"id": "historical", "note": "已核对"})
+        self.assertEqual(view["transactions"][0]["amount"], 19.99)
+        self.assertEqual(view["holdings"][0]["totalCost"], 20)
+        self.assertEqual(self.ledger.export()["transactions"][0]["amount"], "19.99")
+
     def test_historical_oversell_and_delete_roll_back(self):
         self.trade("first", 30, 10, 1)
         baseline = self.trade("sale", 10, 8, 2, side="sell")

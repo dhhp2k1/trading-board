@@ -212,11 +212,99 @@ let state = {
 
 
 const preferenceDefaults = { theme: 'light', colorMode: 'cn', privacy: false, valuationBasis: 'intraday', mergeUnderlying: true };
+const embedParams = new URLSearchParams(window.location.search);
+const embed = embedParams.get('embed') === '1';
+const parentOrigin = window.location.origin;
+const embeddedPreferences = embed ? { theme: 'dark' } : {};
+let lastPublishedSummary = '';
 let modeSequence = 0;
 let pendingWrite = false;
 let pendingImport;
+let importSequence = 0;
 let preferenceWrites = Promise.resolve();
-let refreshingSequence = -1;
+let valuationRequest;
+
+function postToTerminal(data) {
+  if (embed && window.parent !== window) window.parent.postMessage(data, parentOrigin);
+}
+
+function selectPortfolioHolding(id) {
+  const holding = state.holdings.find(h => h.id === id);
+  if (!holding) return;
+  const { code, name, channel, symbol } = holding;
+  postToTerminal({ type: 'portfolio-select', id, code, name, channel, symbol: symbol || code });
+}
+
+function syncEmbeddedPreferences(data) {
+  if (['bloomberg', 'midnight', 'graphite', 'matrix'].includes(data.boardTheme)) {
+    const root = document.documentElement;
+    root.dataset.boardTheme = data.boardTheme;
+    const tokens = {
+      'bg-canvas': 'bg', 'bg-card': 'panel', 'bg-subtle': 'input', 'bg-hover': 'hl',
+      border: 'line', 'border-strong': 'border2', 'text-main': 'text', 'text-muted': 'white',
+      'text-faint': 'axis', accent: 'accent', 'accent-soft': 'sel', 'ink-btn': 'head',
+      'ink-btn-text': 'head-text', 'bar-track': 'input', 'bar-fill': 'axis', up: 'up', down: 'down'
+    };
+    for (const [target, source] of Object.entries(tokens)) {
+      const color = data.palette?.[source];
+      if (typeof color === 'string' && /^#(?:[\da-f]{3}|[\da-f]{6})$/i.test(color)) {
+        root.style.setProperty('--' + target, color);
+      }
+    }
+  }
+  const changes = {};
+  if (['light', 'dark'].includes(data.theme)) changes.theme = data.theme;
+  if (['cn', 'intl'].includes(data.color)) changes.colorMode = data.color;
+  if (typeof data.privacy === 'boolean') changes.privacy = data.privacy;
+  Object.assign(embeddedPreferences, changes);
+  if (!state.ready) delete changes.privacy;
+  const changed = Object.entries(changes).some(([key, value]) => state[key] !== value);
+  if (!changed) return;
+  Object.assign(state, changes);
+  refreshControls();
+  renderAll(true, Object.hasOwn(changes, 'privacy'));
+}
+
+function publishPortfolioSummary(summary) {
+  if (!embed) return;
+  const visibleAmount = amount => state.ready && !state.demo && !state.privacy && Number.isFinite(amount) ? amount : null;
+  const positions = state.ready && !state.demo ? state.holdings.filter(h => h.shares > 0).map(h => {
+    const { id, code, name, channel } = h;
+    const { value, totalPnl, dailyPnl, record } = getHoldingMetrics(h);
+    const weight = summary.totalValue > 0 ? Math.min(100, Math.max(0, value / summary.totalValue * 100)) : NaN;
+    const navHistory = channel === '场外' ? asArray(record?.confirmed?.navHistory)
+      .filter(point => Array.isArray(point) && typeof point[0] === 'string'
+        && Number.isFinite(point[1]) && point[1] > 0)
+      .map(([date, price]) => [date, price]) : [];
+    return { id, code, name, channel, symbol: h.symbol, account: h.account,
+      weight: visibleAmount(weight), pnl: visibleAmount(totalPnl), dailyPnl: visibleAmount(dailyPnl),
+      value: visibleAmount(value), shares: visibleAmount(h.shares),
+      nav: channel === '场外' ? record?.confirmed?.price : undefined,
+      navDate: channel === '场外' ? record?.confirmed?.date : undefined,
+      ...(navHistory.length ? { navHistory } : {}) };
+  }) : [];
+  const data = {
+    type: 'portfolio-summary',
+    value: visibleAmount(summary.totalValue),
+    pnl: visibleAmount(summary.totalPnl),
+    floatingPnl: visibleAmount(summary.totalPnl),
+    covered: state.demo ? 0 : summary.covered,
+    total: state.demo ? 0 : summary.holdings,
+    basis: state.valuationBasis,
+    dailyPnl: visibleAmount(summary.dailyPnl),
+    period: dateLabel(summary.dailyDates),
+    ready: state.ready,
+    error: state.valuationError,
+    comparable: state.demo ? 0 : summary.comparable,
+    partialComparable: state.demo ? 0 : summary.partialComparable,
+    partialCoverage: !state.demo && Number.isFinite(summary.partialCoverage) ? summary.partialCoverage : null,
+    positions
+  };
+  const serialized = JSON.stringify(data);
+  if (serialized === lastPublishedSummary) return;
+  lastPublishedSummary = serialized;
+  postToTerminal(data);
+}
 
 function asArray(value) {
   return Array.isArray(value) ? value : [];
@@ -257,6 +345,7 @@ function refreshControls() {
   document.getElementById('ico-sun').classList.toggle('hidden', state.theme === 'light');
   document.getElementById('ico-eye').classList.toggle('hidden', state.privacy);
   document.getElementById('ico-eye-off').classList.toggle('hidden', !state.privacy);
+  document.getElementById('btn-privacy').disabled = embed && !state.ready;
   document.getElementById('lbl-color-mode').textContent = state.colorMode === 'cn' ? '红涨绿跌' : '绿涨红跌';
   document.getElementById('toggle-merge').dataset.on = state.mergeUnderlying;
   for (const basis of ['intraday', 'confirmed']) {
@@ -278,7 +367,7 @@ function useSnapshot(data, loadPreferences = false) {
     targetWeights: asRecord(snapshot.targetWeights),
     dcaExecutedMonth: snapshot.dcaExecutedMonth ?? 0
   });
-  if (loadPreferences) Object.assign(state, preferenceDefaults, asRecord(snapshot.preferences));
+  if (loadPreferences) Object.assign(state, preferenceDefaults, asRecord(snapshot.preferences), embeddedPreferences);
   state.ready = true;
   state.ledgerAddNewAsset = state.holdings.length === 0;
   refreshControls();
@@ -287,6 +376,10 @@ function useSnapshot(data, loadPreferences = false) {
 async function loadWorkspace() {
   const sequence = ++modeSequence;
   state.ready = false;
+  if (embed) {
+    state.privacy = true;
+    refreshControls();
+  }
   state.valuationError = '';
   try {
     const data = await portfolioApi.call();
@@ -304,28 +397,32 @@ async function loadWorkspace() {
 async function refreshValuations(manual = false) {
   if (state.demo) return;
   if (!state.ready) return loadWorkspace();
+  const refreshButton = document.getElementById('refresh-valuations');
   if (!state.holdings.some(h => h.shares > 0)) {
+    valuationRequest = null;
+    refreshButton.disabled = false;
     state.valuations = {};
-    renderAll();
+    renderAll(true);
     return;
   }
   const sequence = modeSequence;
-  if (refreshingSequence === sequence) return;
-  refreshingSequence = sequence;
-  const refreshButton = document.getElementById('refresh-valuations');
+  if (valuationRequest?.sequence === sequence) return;
+  const request = { sequence };
+  valuationRequest = request;
+  const isCurrent = () => sequence === modeSequence && valuationRequest === request;
   refreshButton.disabled = true;
   state.valuationError = '';
   try {
     const data = await portfolioApi.call('/valuations');
-    if (sequence !== modeSequence) return;
+    if (!isCurrent()) return;
     state.valuations = asRecord(data.valuations);
     if (manual) showToast('估值已刷新');
   } catch (error) {
-    if (sequence !== modeSequence) return;
+    if (!isCurrent()) return;
     state.valuationError = '估值加载失败 · ' + error.message;
   } finally {
-    if (refreshingSequence === sequence) {
-      refreshingSequence = -1;
+    if (isCurrent()) {
+      valuationRequest = null;
       refreshButton.disabled = false;
     }
   }
@@ -335,7 +432,13 @@ async function refreshValuations(manual = false) {
 function updatePreference(key, value) {
   state[key] = value;
   refreshControls();
-  renderAll();
+  renderAll(true, key === 'privacy');
+  if (embed && ['theme', 'colorMode', 'privacy'].includes(key)) {
+    if (key === 'privacy') delete embeddedPreferences.privacy;
+    else embeddedPreferences[key] = value;
+    postToTerminal({ type: 'portfolio-settings', [key === 'colorMode' ? 'color' : key]: value });
+    if (key !== 'privacy') return;
+  }
   if (state.demo) return;
   preferenceWrites = preferenceWrites.then(() => portfolioApi.call('/preferences', { [key]: value })).catch(error => {
     showToast('偏好保存失败 · ' + error.message);
@@ -343,19 +446,31 @@ function updatePreference(key, value) {
 }
 
 async function persist(path, payload, message, after) {
-  if (!state.ready || pendingWrite || state.demo) return;
+  if (!state.ready || state.demo) return false;
+  if (pendingWrite) {
+    showToast('账本正在保存，请稍候');
+    return false;
+  }
   pendingWrite = true;
   try {
     const result = await portfolioApi.call('/' + path, payload);
     const snapshot = unwrapSnapshot(result);
     if (Array.isArray(snapshot.holdings)) useSnapshot(snapshot, path === 'import');
     else useSnapshot(await portfolioApi.call(), path === 'import');
+    const refresh = ['transactions', 'calibrations', 'import'].includes(path);
+    if (refresh) valuationRequest = null;
+    if (path === 'import') state.valuations = {};
     if (after) after();
+    lastPublishedSummary = '';
     renderAll();
     if (message) showToast(message);
-    if (['transactions', 'calibrations', 'import'].includes(path)) await refreshValuations();
+    if (refresh) refreshValuations();
   } catch (error) {
-    showToast(error.message);
+    if (path === 'import' && error.status === 409) {
+      pendingImport = null;
+      document.getElementById('import-dialog').close();
+      showToast('账本已更新，请重新选择文件并预览');
+    } else showToast(error.message);
     return false;
   } finally {
     pendingWrite = false;
@@ -364,8 +479,10 @@ async function persist(path, payload, message, after) {
 }
 
 function switchWorkspaceMode() {
-  if (pendingWrite) return;
+  if (embed || pendingWrite) return;
   closeAllDrawers();
+  valuationRequest = null;
+  document.getElementById('refresh-valuations').disabled = false;
   state.valuations = {};
   state.valuationError = '';
   state.demo = !state.demo;
@@ -379,7 +496,7 @@ function switchWorkspaceMode() {
   document.getElementById('btn-inline-calibrate').classList.remove('border-[var(--accent)]', 'text-accent');
   if (state.demo) {
     ++modeSequence;
-    Object.assign(state, preferenceDefaults);
+    Object.assign(state, preferenceDefaults, embeddedPreferences);
     state.dcaExecutedMonth = 3500;
     state.ready = true;
     state.ledgerAddNewAsset = false;
@@ -514,7 +631,7 @@ function getPortfolioSummary(positions = state.holdings) {
   const onPct = value > 0 ? onExchangeVal / value * 100 : 0;
   const offPct = value > 0 ? offExchangeVal / value * 100 : 0;
   return {
-    totalValue, totalCost, totalPnl, totalPct, dailyPnl, dailyPct, onPct, offPct,
+    totalValue, totalCost, coveredCost, totalPnl, totalPct, dailyPnl, dailyPct, onPct, offPct,
     byClass, holdings, covered, comparable, partialComparable, partialCoverage, dates, dailyDates
   };
 }
@@ -677,18 +794,19 @@ function getDcaForHolding(holdingId) {
 // ------------------------------------------------------------------------
 // 4. MASTER RENDER PIPELINE
 // ------------------------------------------------------------------------
-function renderAll(keepForms = false) {
+function renderAll(keepForms = false, privacyChanged = false) {
   const summary = getPortfolioSummary();
   renderTopBar();
   renderKpis(summary);
-  if (!keepForms || !state.inlineCalibrate) renderHoldingsTable(summary);
+  if (!keepForms || !state.inlineCalibrate || privacyChanged) renderHoldingsTable(summary);
   if (!keepForms || !state.editingTargets) renderRebalanceCard(summary);
   renderUpcomingDcaFeed();
 
   // Re-render open drawer if any
-  if (state.activeDrawer === 'holding' && state.selectedHoldingId && (!keepForms || state.holdingDrawerTab === 'overview')) renderHoldingDrawer();
-  if (!keepForms && state.activeDrawer === 'dca') renderDcaDrawer();
-  if (!keepForms && state.activeDrawer === 'ledger') renderLedgerDrawer();
+  if (state.activeDrawer === 'holding' && state.selectedHoldingId && (!keepForms || privacyChanged || state.holdingDrawerTab === 'overview')) renderHoldingDrawer();
+  if ((!keepForms || privacyChanged) && state.activeDrawer === 'dca') renderDcaDrawer();
+  if ((!keepForms || privacyChanged) && state.activeDrawer === 'ledger') renderLedgerDrawer();
+  publishPortfolioSummary(summary);
 }
 
 function renderTopBar() {
@@ -712,10 +830,10 @@ function renderKpis(s) {
   const basisLabel = state.valuationBasis === 'intraday' ? '估算期内盈亏' : '确认期内盈亏';
 
   document.getElementById('kpi-strip').innerHTML = `
-    <!-- Card 1: 总资产 -->
-    <div class="card rounded-xl p-4 flex flex-col justify-between">
+    <!-- 持仓市值 -->
+    <div class="portfolio-summary-card card rounded-xl p-4 flex flex-col justify-between">
       <div class="flex items-center justify-between text-xs text-muted">
-        <span>${s.covered < s.holdings ? '已估值资产' : '总资产'} (CNY)</span>
+        <span>${s.covered < s.holdings ? '已估值持仓市值' : '持仓市值'} (CNY)</span>
         <span class="mono text-[11px] text-faint">${state.valuationBasis === 'intraday' ? '盘中口径' : '确认口径'}</span>
       </div>
       <div class="mono text-2xl font-semibold tracking-tight mt-2">${fmtMoney(s.totalValue)}</div>
@@ -733,7 +851,7 @@ function renderKpis(s) {
     </div>
 
     <!-- Card 2: 今日盈亏 -->
-    <div class="card rounded-xl p-4 flex flex-col justify-between">
+    <div class="portfolio-summary-card card rounded-xl p-4 flex flex-col justify-between">
       <div class="flex items-center justify-between text-xs text-muted">
         <span>${basisLabel}</span>
         <span class="mono text-[11px] px-1.5 py-0.5 rounded font-medium ${signBgClass(s.dailyPct)}">${fmtPct(s.dailyPct)}</span>
@@ -745,10 +863,10 @@ function renderKpis(s) {
       </div>
     </div>
 
-    <!-- Card 3: 累计持仓收益 -->
-    <div class="card rounded-xl p-4 flex flex-col justify-between">
+    <!-- 持仓浮盈 -->
+    <div class="portfolio-summary-card card rounded-xl p-4 flex flex-col justify-between">
       <div class="flex items-center justify-between text-xs text-muted">
-        <span>${s.covered < s.holdings ? '已估值持仓收益' : '累计持仓收益'}</span>
+        <span>${s.covered < s.holdings ? '已估值持仓浮盈' : '持仓浮盈'}</span>
         <span class="mono text-[11px] px-1.5 py-0.5 rounded font-medium ${signBgClass(s.totalPct)}">${fmtPct(s.totalPct)}</span>
       </div>
       <div class="mono text-2xl font-semibold tracking-tight mt-2 ${signClass(s.totalPnl)}">${fmtMoney(s.totalPnl, true)}</div>
@@ -756,6 +874,7 @@ function renderKpis(s) {
         <span>总持仓成本</span>
         <span class="mono font-medium">${fmtMoney(s.totalCost)}</span>
       </div>
+      ${s.covered < s.holdings ? `<div class="text-[11px] text-faint">浮盈计算成本 ${s.covered ? fmtMoney(s.coveredCost) : '—'}</div>` : ''}
     </div>
 
     <!-- Card 4: 本月定投进度 (Interactive DCA Pulse Card) -->
@@ -862,7 +981,7 @@ function renderHoldingsTable(summary) {
           <td class="py-3 px-2 text-right">
             <div class="mono font-medium ${signClass(gTotalPnl)}">${fmtMoney(gTotalPnl, true)}</div>
             <div class="mono text-[11px] ${signClass(gTotalPct)}">${fmtPct(gTotalPct)}</div>
-            ${covered < holdings ? `<div class="text-[11px] text-faint">收益覆盖 ${covered}/${holdings}</div>` : ''}
+            ${covered < holdings ? `<div class="text-[11px] text-faint">浮盈覆盖 ${covered}/${holdings}</div>` : ''}
             <div class="text-[11px] text-faint">总持仓成本 ${fmtMoney(gCost)}</div>
           </td>
           <td class="py-3 pl-2 pr-4 text-right text-[11px] text-faint">${isExpanded ? '收起' : '展开'}</td>
@@ -946,6 +1065,8 @@ function renderLeafRow(h, totalValue, isChild) {
         <div class="mono text-[11px] ${signClass(m.totalPct)}">${fmtPct(m.totalPct)}</div>
       </td>
       <td class="py-3 pl-2 pr-4 text-right">
+        ${embed ? `<button type="button" onclick="event.stopPropagation(); selectPortfolioHolding(${eventArg(h.id)})"
+          class="text-[11px] px-2 py-1 rounded border border-hair whitespace-nowrap">${h.channel === '场外' ? '看净值' : '看图'}</button>` : ''}
         <button onclick="event.stopPropagation(); openHoldingDrawer(${eventArg(h.id)}, 'ledger')"
           class="opacity-70 group-hover:opacity-100 text-[11px] px-2 py-1 rounded border border-hair hover:bg-[var(--bg-subtle)] text-muted hover:text-main transition-all">
           记一笔
@@ -1027,7 +1148,7 @@ function renderRebalanceCard(summary) {
         </div>
         <div class="flex items-center justify-between text-[11px]">
           <span class="mono ${needsAction ? 'text-accent font-medium' : 'text-faint'}">
-            偏离 ${hasTargets && completeAllocation ? fmtPct(drift) : '—'}
+            偏离 ${hasTargets && completeAllocation ? `${drift >= 0 ? '+' : ''}${drift.toFixed(2)} 个百分点` : '—'}
           </span>
           ${needsAction
             ? `<span class="mono px-1.5 py-0.2 rounded bg-accent-soft font-medium">${diffRmb > 0 ? '建议补仓 ' + fmtMoneyInt(diffRmb) : '建议减仓 ' + fmtMoneyInt(diffRmb)}</span>`
@@ -1178,7 +1299,7 @@ function renderHoldingDrawer() {
         <div class="grid grid-cols-2 gap-3">
           <div>
             <label class="block text-muted mb-1">单期基准金额 (CNY)</label>
-            <input id="hdca-amount" type="number" min="10" step="10" value="${amount}" class="field-input mono w-full rounded-lg px-3 py-2" />
+            <input id="hdca-amount" type="number" min="0.01" step="any" required value="${amount}" class="field-input mono w-full rounded-lg px-3 py-2" />
           </div>
           <div>
             <label class="block text-muted mb-1">智能调额策略</label>
@@ -1190,7 +1311,7 @@ function renderHoldingDrawer() {
           </div>
         </div>
         ${state.demo ? '' : `<label class="block text-muted">计划起始日期和时间（选填）
-          <input id="hdca-next" type="datetime-local" class="field-input w-full rounded-lg px-3 py-2" value="${escapeHtml((dca?.anchorDate || dca?.nextDate || '').replace(' ', 'T'))}">
+          <input id="hdca-next" type="datetime-local" class="field-input w-full rounded-lg px-3 py-2" value="${escapeHtml(dca?.anchorDate && dca?.planTime ? dca.anchorDate + 'T' + dca.planTime : (dca?.nextDate || '').replace(' ', 'T'))}">
         </label>`}
         <button type="submit" class="w-full py-2 rounded-lg font-medium btn-ink">保存定投设置</button>
       </form>
@@ -1241,7 +1362,7 @@ function renderHoldingDrawer() {
                 </div>
                 <div class="mono text-right">
                   <span>${fmtShares(t.shares)} 份</span>
-                  <span class="text-faint ml-1">@${t.price.toFixed(4)}</span>
+                  <span class="text-faint ml-1">@${state.privacy ? '••••' : priceLabel(t.price)}</span>
                 </div>
               </div>
             `).join('') : '<div class="text-faint py-2">暂无该标的交易记录</div>'}
@@ -1364,7 +1485,7 @@ function renderDcaDrawer() {
             </div>
             <div>
               <label class="block text-muted mb-1">金额 (CNY)</label>
-              <input id="ndca-amount" type="number" min="10" value="500" required class="field-input mono w-full rounded-lg px-2 py-1.5" />
+              <input id="ndca-amount" type="number" min="0.01" step="any" value="500" required class="field-input mono w-full rounded-lg px-2 py-1.5" />
             </div>
           </div>
           <div>
@@ -1456,7 +1577,7 @@ function renderLedgerDrawer() {
             </button>
           </div>
           ${!state.ledgerAddNewAsset ? `
-            <select id="ltx-holding" class="field-input w-full rounded-lg px-3 py-2">
+            <select id="ltx-holding" onchange="updateLedgerAction(document.getElementById('ltx-action').value)" class="field-input w-full rounded-lg px-3 py-2">
               ${state.holdings.map(h => `<option value="${escapeHtml(h.id)}">${escapeHtml(h.name)} (${escapeHtml(h.code)} · ${escapeHtml(h.channel)}${accountSuffix(h)})</option>`).join('')}
             </select>
           ` : `
@@ -1505,13 +1626,8 @@ function renderLedgerDrawer() {
         </div>
 
         ${state.demo ? '' : `<div class="space-y-2">
-          <label id="ltx-dca-label" class="block text-muted" ${state.dcaPlans.length ? '' : 'hidden'}>计入定投计划（选填）
+          <label id="ltx-dca-label" class="block text-muted" hidden>计入定投计划（选填）
             <select id="ltx-dca" class="field-input w-full rounded-lg px-2 py-1.5">
-              <option value="">普通交易</option>
-              ${state.dcaPlans.map(p => {
-                const holding = state.holdings.find(h => h.id === p.holdingId);
-                return holding ? `<option value="${escapeHtml(p.id)}">${escapeHtml(holding.name)}${accountSuffix(holding)} · ${escapeHtml(p.dayLabel)}</option>` : '';
-              }).join('')}
             </select>
           </label>
           <label id="ltx-fee-free-label" class="text-muted" hidden><input type="checkbox" id="ltx-fee-free"> 份额已满足免赎回要求</label>
@@ -1551,7 +1667,8 @@ function renderLedgerDrawer() {
                     <span class="px-1.5 py-0.2 rounded subtle-bg font-medium text-[10px]">${escapeHtml(t.action)}</span>
                     <span class="font-medium truncate">${h ? escapeHtml(h.name) : '已删除标的'}</span>
                   </div>
-                  <div class="mono text-[11px] text-faint mt-1">${escapeHtml(t.date)} · ${fmtShares(t.shares)} 份 @ ${t.price.toFixed(4)}</div>
+                  <div class="mono text-[11px] text-faint mt-1">${escapeHtml(t.date)} · ${fmtShares(t.shares)} 份 @ ${state.privacy ? '••••' : priceLabel(t.price)}</div>
+                  ${Number.isFinite(t.realizedPnl) ? `<div class="mono text-[11px] ${signClass(t.realizedPnl)}">已实现 ${fmtMoney(t.realizedPnl, true)}</div>` : ''}
                 </div>
                 <div class="flex items-center gap-3 shrink-0">
                   <div class="mono text-right font-medium">${fmtMoney(t.amount)}</div>
@@ -1589,6 +1706,7 @@ function renderLedgerDrawer() {
         `<button type="button" onclick="document.getElementById('portfolio-import').click()" class="btn-outline px-3 py-1.5 rounded-lg font-medium">导入账本 JSON</button>`}
     </div>
   `;
+  if (state.ledgerDrawerTab === 'tx') updateLedgerAction('买入');
 }
 
 // ------------------------------------------------------------------------
@@ -1607,6 +1725,7 @@ function toggleColorMode() {
 }
 
 function togglePrivacy() {
+  if (embed && !state.ready) return;
   updatePreference('privacy', !state.privacy);
 }
 
@@ -1683,6 +1802,8 @@ function updateTempTarget(cls, val) {
 }
 
 function saveTargetWeights() {
+  const sum = Object.values(state.tempTargets).reduce((total, weight) => total + weight, 0);
+  if (!validTargets(state.tempTargets, sum)) return;
   if (!state.demo) {
     persist('targets', { targetWeights: state.tempTargets }, '目标配置比例已更新', () => { state.editingTargets = false; });
     return;
@@ -1732,8 +1853,8 @@ function saveHoldingDca(e, holdingId) {
   e.preventDefault();
   const active = document.getElementById('hdca-active').checked;
   const freq = document.getElementById('hdca-freq').value;
-  const dayLabel = document.getElementById('hdca-day').value.trim() || '周四';
-  const amount = parseFloat(document.getElementById('hdca-amount').value) || 500;
+  const dayLabel = document.getElementById('hdca-day').value.trim() || (freq === '每月' ? '1日' : '周四');
+  const amount = Number(document.getElementById('hdca-amount').value);
   const strategy = document.getElementById('hdca-strategy').value;
 
   let existing = state.dcaPlans.find(p => p.holdingId === holdingId);
@@ -1795,7 +1916,7 @@ function createDcaPlan(e) {
   const holdingId = document.getElementById('ndca-holding').value;
   const freq = document.getElementById('ndca-freq').value;
   const dayLabel = document.getElementById('ndca-day').value.trim();
-  const amount = parseFloat(document.getElementById('ndca-amount').value) || 500;
+  const amount = Number(document.getElementById('ndca-amount').value);
   const strategy = document.getElementById('ndca-strategy').value;
 
   if (!state.demo) {
@@ -1855,7 +1976,19 @@ function updateLedgerAction(action) {
   document.getElementById('ltx-date-label').textContent = snapshot ? '快照日期' : '交易日期';
   document.getElementById('ltx-price-label').textContent = snapshot ? '平均成本' : '成交价 / 净值';
   document.getElementById('ltx-submit').textContent = snapshot ? '保存持仓快照' : '确认入账并更新持仓';
-  document.getElementById('ltx-dca-label').hidden = action !== '买入' || !state.dcaPlans.length;
+  const holdingId = document.getElementById('ltx-holding')?.value;
+  const plans = action === '买入' && holdingId ? state.dcaPlans.filter(p => p.holdingId === holdingId) : [];
+  const select = document.getElementById('ltx-dca');
+  const selected = select.value;
+  select.innerHTML = '<option value="">普通交易</option>' + plans.map(p =>
+    `<option value="${escapeHtml(p.id)}">${escapeHtml(p.freq)}${escapeHtml(p.dayLabel)} · ${fmtMoney(p.amount)}</option>`
+  ).join('');
+  select.value = plans.some(p => p.id === selected) ? selected : '';
+  select.disabled = plans.length === 0;
+  document.getElementById('ltx-dca-label').hidden = select.disabled;
+  document.getElementById('ltx-fee').disabled = snapshot;
+  document.getElementById('ltx-shares').min = snapshot ? '0' : '';
+  document.getElementById('ltx-price').min = snapshot ? '0' : '';
   document.getElementById('ltx-fee-free-label').hidden = !snapshot;
   document.getElementById('ltx-lot-date-label').hidden = !snapshot;
 }
@@ -1895,7 +2028,8 @@ function submitLedgerTx(e) {
       persist('calibrations', { asset, holdingId, date, shares, avgCost: price, feeFree, lotDate }, '持仓快照已保存', closeAllDrawers);
       return;
     }
-    const dcaPlanId = document.getElementById('ltx-dca').value;
+    const dca = document.getElementById('ltx-dca');
+    const dcaPlanId = dca.disabled ? '' : dca.value;
     if (action === '买入' && dcaPlanId) payload.dcaPlanId = dcaPlanId;
     persist('transactions', payload, '交易已入账，持仓与成本已同步', () => { state.ledgerDrawerTab = 'log'; });
     return;
@@ -1980,10 +2114,15 @@ async function previewLedgerImport(input) {
   input.value = '';
   if (!file || state.demo || !state.ready) return;
   const sequence = modeSequence;
+  const request = ++importSequence;
+  pendingImport = null;
+  const isCurrent = () => sequence === modeSequence && request === importSequence && !state.demo;
   try {
     const data = JSON.parse(await file.text());
+    await preferenceWrites;
+    if (!isCurrent()) return;
     const result = await portfolioApi.call('/import', { data, confirm: false });
-    if (sequence !== modeSequence || state.demo) return;
+    if (!isCurrent()) return;
     const preview = unwrapSnapshot(result);
     pendingImport = { data, revision: preview.revision ?? result.revision };
     const holdings = asArray(preview.holdings);
@@ -1992,14 +2131,21 @@ async function previewLedgerImport(input) {
     const warnings = asArray(preview.warnings ?? result.warnings);
     document.getElementById('import-summary').textContent = `${holdings.length} 项持仓 · ${transactions.length} 条流水 · ${dcaPlans.length} 个定投计划`;
     document.getElementById('import-warnings').textContent = warnings.join(' · ');
-    document.getElementById('import-dialog').showModal();
+    const dialog = document.getElementById('import-dialog');
+    if (!dialog.open) dialog.showModal();
   } catch (error) {
-    showToast('导入预览失败 · ' + error.message);
+    if (isCurrent()) showToast('导入预览失败 · ' + error.message);
   }
 }
 
+function clearClosedImport() {
+  if (document.getElementById('import-dialog').open) return;
+  ++importSequence;
+  pendingImport = null;
+}
+
 async function commitLedgerImport() {
-  if (!pendingImport || state.demo) return;
+  if (!pendingImport || state.demo || !document.getElementById('import-dialog').open) return;
   const button = document.getElementById('commit-import');
   button.disabled = true;
   try {
@@ -2034,6 +2180,21 @@ function showToast(msg) {
 }
 
 // Boot
+if (embed) {
+  document.documentElement.dataset.embed = '1';
+  state.privacy = true;
+  window.addEventListener('message', event => {
+    if (window.parent === window || event.source !== window.parent || event.origin !== parentOrigin
+        || event.data?.type !== 'portfolio-settings') return;
+    syncEmbeddedPreferences(event.data);
+  });
+  syncEmbeddedPreferences({
+    theme: embedParams.get('theme') || embeddedPreferences.theme,
+    color: embedParams.get('color'),
+    privacy: ({ '1': true, '0': false })[embedParams.get('privacy')]
+  });
+  postToTerminal({ type: 'portfolio-ready' });
+}
 renderAll();
 loadWorkspace();
 setInterval(() => {

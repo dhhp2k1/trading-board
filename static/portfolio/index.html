@@ -15,7 +15,7 @@
     <div class="max-w-[1440px] mx-auto px-4 sm:px-6 h-full flex items-center justify-between gap-3">
       <!-- Left: Logo + Title + Valuation Basis -->
       <div class="flex items-center gap-3 sm:gap-4 min-w-0">
-        <div class="flex items-center gap-2.5 shrink-0">
+        <div class="portfolio-brand flex items-center gap-2.5 shrink-0">
           <div class="w-7 h-7 rounded-md flex items-center justify-center btn-ink">
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4">
               <rect x="3" y="3" width="7" height="7"></rect>
@@ -27,7 +27,7 @@
             <h1 class="font-semibold text-sm tracking-tight">持仓驾驶舱</h1>
         </div>
 
-        <div class="h-4 w-px bg-[var(--border)] hidden sm:block"></div>
+        <div class="portfolio-brand h-4 w-px bg-[var(--border)] hidden sm:block"></div>
 
         <!-- Valuation Basis Segmented Control -->
         <div class="seg-wrap rounded-lg p-0.5 hidden sm:flex items-center text-xs">
@@ -81,7 +81,7 @@
        ======================================================================== -->
   <main class="max-w-[1440px] w-full mx-auto px-4 sm:px-6 py-5 space-y-5 flex-1">
     <div class="status-bar flex flex-wrap items-center gap-2 text-xs">
-      <a href="/" class="btn-outline rounded-lg px-2.5 py-1.5">← 交易看板</a>
+      <a href="/" class="portfolio-back btn-outline rounded-lg px-2.5 py-1.5">← 交易看板</a>
       <button id="mode-switch" type="button" onclick="switchWorkspaceMode()" class="btn-outline rounded-lg px-2.5 py-1.5">查看示例</button>
       <button id="refresh-valuations" type="button" onclick="refreshValuations(true)" class="btn-outline rounded-lg px-2.5 py-1.5">刷新估值</button>
       <span id="portfolio-status" role="status" class="text-muted">正在读取本地账本…</span>
@@ -130,7 +130,7 @@
           <div id="calibrate-banner" class="hidden rounded-lg px-3 py-2 bg-accent-soft text-xs flex flex-wrap items-center justify-between gap-2">
             <div class="flex items-center gap-2">
               <span class="w-2 h-2 rounded-full bg-[var(--accent)]"></span>
-              <span><strong>快速校准模式已开启：</strong>可直接在下方修改任意标的的「持有份额」与「成本价」，失焦或回车即实时重算总资产与偏离度。</span>
+              <span><strong>快速校准模式已开启：</strong>可直接在下方修改「持有份额」与「成本价」，失焦或回车后重算持仓市值与偏离度。</span>
             </div>
             <button onclick="toggleInlineCalibrate()" class="font-semibold underline">完成校准</button>
           </div>
@@ -153,14 +153,14 @@
 
         <!-- Table Body -->
         <div class="overflow-x-auto">
-          <table class="w-full text-left border-collapse min-w-[740px]">
+          <table class="portfolio-holdings w-full text-left border-collapse min-w-[740px]">
             <thead>
               <tr class="border-b border-hair subtle-bg text-[11px] font-medium text-muted">
                 <th class="py-2.5 pl-4 pr-2">标的与代码</th>
                 <th class="py-2.5 px-2 text-right">最新市值 / 占比</th>
                 <th class="py-2.5 px-2 text-right">持有份额 / 成本</th>
                 <th id="holding-pnl-label" class="py-2.5 px-2 text-right">估算期盈亏</th>
-                <th class="py-2.5 px-2 text-right">累计收益</th>
+                <th class="py-2.5 px-2 text-right">持仓浮盈</th>
                 <th class="py-2.5 pl-2 pr-4 text-right w-20">操作</th>
               </tr>
             </thead>
@@ -221,7 +221,7 @@
   </aside>
 
   <input id="portfolio-import" type="file" accept=".json,application/json" hidden onchange="previewLedgerImport(this)">
-  <dialog id="import-dialog" class="confirm-import card rounded-xl p-4 w-full max-w-[480px]">
+  <dialog id="import-dialog" onclose="clearClosedImport()" class="confirm-import card rounded-xl p-4 w-full max-w-[480px]">
     <div class="space-y-3">
       <h2 class="text-sm font-semibold">导入账本预览</h2>
       <p id="import-summary" class="text-xs text-muted"></p>
