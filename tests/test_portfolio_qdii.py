@@ -88,7 +88,7 @@ class OvernightQuoteTests(TestCase):
         self.assertNotIn("MU", quotes)
 
     def test_statuses_are_fixed_and_do_not_expose_provider_errors(self):
-        with patch.dict(os.environ, {"APCA_API_SECRET_KEY": ""}):
+        with patch("portfolio_qdii.alpaca_credentials.read", return_value=None):
             with patch("portfolio_qdii.urlopen") as fetch:
                 self.assertEqual(overnight_quotes(lambda: self.now), ({}, "unconfigured"))
                 fetch.assert_not_called()

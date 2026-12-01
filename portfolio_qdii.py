@@ -4,13 +4,14 @@ from concurrent.futures import ThreadPoolExecutor, TimeoutError
 from datetime import date, datetime, time, timedelta, timezone
 import json
 import math
-import os
 import re
 from threading import Lock
 from time import monotonic
 from urllib.error import HTTPError
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
+
+import alpaca_credentials
 
 
 REPORT_DATE = "2026-09-30"
@@ -86,10 +87,10 @@ def _alpaca_quotes(clock, feed, source, headers):
 
 
 def overnight_quotes(clock):
-    key = os.getenv("APCA_API_KEY_ID")
-    secret = os.getenv("APCA_API_SECRET_KEY")
-    if not key or not secret:
+    pair = alpaca_credentials.read()
+    if not pair:
         return {}, "unconfigured"
+    key, secret = pair
     headers = {"APCA-API-KEY-ID": key, "APCA-API-SECRET-KEY": secret}
     for feed, source in (("boats", "Alpaca BOATS"), ("overnight", "Alpaca 夜盘指示性报价")):
         try:

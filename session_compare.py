@@ -1,13 +1,14 @@
 """用北京时间 09:30 起点和双方共有的已完成分钟比较，不向前填充停市价格。"""
 import json
 import math
-import os
 import re
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
 from datetime import datetime, timezone
+
+import alpaca_credentials
 
 
 FUTURES = {"NQ": "NQ=F", "ES": "ES=F", "GC": "GC=F", "CL": "CL=F"}
@@ -20,10 +21,10 @@ def valid(value):
 
 
 def overnight(symbol, day_start):
-    key = os.getenv("APCA_API_KEY_ID")
-    secret = os.getenv("APCA_API_SECRET_KEY")
-    if not key or not secret:
+    pair = alpaca_credentials.read()
+    if not pair:
         raise ValueError("个股夜盘需要 Alpaca BOATS 行情权限，可切换纳指期货")
+    key, secret = pair
     def iso(t):
         return datetime.fromtimestamp(t, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     start = day_start + 570 * 60 - BJ
