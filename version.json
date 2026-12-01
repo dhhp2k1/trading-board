@@ -1,8 +1,8 @@
 {
- "version": "0.8.24",
+ "version": "0.8.25",
  "channel": "next",
- "build": "2026-12-01 13:16",
- "notes": "Fix portfolio cockpit JSON import preview and underlying merges",
+ "build": "2026-12-01 13:57",
+ "notes": "Fix live valuations for imported A-share holdings",
  "requirements_changed": false,
  "files": {
   ".gitignore": "3c9e2e7a536e9299f197dc1e910ba49b80a85c24d0d6a4204383c85dbbc1a20f",
@@ -19,10 +19,10 @@
   "news.py": "f499382851d10eaa9711616a637a66846b2208196d5050aa1059bf7ebca1dfba",
   "portfolio_api.py": "685928a5ec15a9329c368f09d700dd4991d9df0a2d5332ac5b43fb0018ca1014",
   "portfolio_ledger.py": "9f2eaa942696e7e9c089c93a90cdb947c1792814354b913cd30831d06ef7fbf0",
-  "portfolio_market.py": "32ff9668ac9ea98366d428d750a7505191a45f86d563ecb146aaa2997304bc2d",
+  "portfolio_market.py": "00127b63963d61cab44b54d9d4ef2590b0766772dcb887ddab2811edfe6bd366",
   "portfolio_qdii.py": "ede3f8503b9ea3d80896151f0aea773d5446269e58db9642255d5a9107f4be8a",
   "requirements.txt": "7484bd492aa4bc491526a79c82e053e93c403034a923e224caa381ed67a9c4ce",
-  "server.py": "7b3fa211abb6607204a53c2bad45e8dd22ca52500da3e9f566fa55e0830f8137",
+  "server.py": "c8a725462139db6c940b1af2649f5b70c5bcc4646f1b72d2bcbf488bfc4c326e",
   "session_compare.py": "15d342f9a5370adc3a1f26f31a14157c5137416b3abb38589267039013556032",
   "start.bat": "b4d7168880a9b7c247d550415cadfba24abddff7321f201189f24b7b378e954b",
   "static/app.js": "aa7f6e5bfeb2e2b43fbac1ab4f2fab5158ffb4b1afbd8d73b3bd5a846ed80278",
@@ -51,7 +51,7 @@
   "sw_intermediate.pem": "2182efcbf5b27c34ba8901fae4715a6c6bdc54d9e186adc7b43523ce2e9176c1",
   "tests/test_portfolio_api.py": "7b75e074803a854dbb3506ebbff474358366c07d3f4f8c4f324289ebee14982d",
   "tests/test_portfolio_ledger.py": "2eb504f5795c9d3fa45f4458531c0674102b359e8fb72bf50422a89b1447a529",
-  "tests/test_portfolio_market.py": "ea8b35b924f515f84eb9e194471dda2cf58be88e9bf8164e79de0bf3a6c86178",
+  "tests/test_portfolio_market.py": "2e1ce6a8f8a02e9720b34a5fae1a5a0c050ad7a610992f806f8123403419d3f3",
   "tests/test_portfolio_qdii.py": "a2ac27a0aa45937063d8899d58ad78c7225105e80aea038bce083404ab1ffcb9",
   "tools/release.py": "e56d3c383fa59897457aa6fe10ce527f7161f86e5308690ad669f17da89e3673",
   "updater.py": "9b3b4c0cacc7e2ef16fd5c609ab3b576e23fa057e541195192debef2da76c59d"

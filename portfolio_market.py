@@ -15,7 +15,7 @@ POOL = ThreadPoolExecutor(max_workers=6, thread_name_prefix="portfolio-market")
 LOCK = Lock()
 PENDING = {}
 RETRY_SECONDS = 25
-SYMBOL = re.compile(r"(sh|sz)\d{6}")
+SYMBOL = re.compile(r"(sh|sz|bj)\d{6}")
 FUND = re.compile(r"\d{6}")
 FUND_REFERER = "https://fundf10.eastmoney.com/"
 LINKS = {
@@ -283,11 +283,22 @@ def _listed_symbol(holding):
     if isinstance(symbol, str) and SYMBOL.fullmatch(symbol):
         return symbol
     if isinstance(symbol, str) and FUND.fullmatch(symbol):
-        if symbol[0] == "5":
+        if symbol.startswith(("4", "8", "920")):
+            return "bj" + symbol
+        if symbol.startswith(("5", "6")):
             return "sh" + symbol
-        if symbol[:2] in ("15", "16"):
+        if symbol.startswith(("0", "1", "2", "3")):
             return "sz" + symbol
     return None
+
+
+def _listed_fund(symbol):
+    if not isinstance(symbol, str) or not SYMBOL.fullmatch(symbol):
+        return False
+    code = symbol[2:]
+    return (symbol.startswith("sh") and code.startswith("5")) or (
+        symbol.startswith("sz") and code.startswith(("15", "16", "18"))
+    )
 
 
 def _fresh_nav(nav, qdii, now):
@@ -330,7 +341,8 @@ def valuations(holdings, *, get_quotes, http_get, db_path, now=None, special_est
         schedule("close", symbol, 30 if time(14, 58) <= now.time() <= time(15, 3) else 180,
                  lambda s=symbol: _close_rows(s, http_get, now))
         schedule("market", symbol, 12, lambda s=symbol: load_quote(s))
-    for code in sorted(otc_codes | {symbol[2:] for symbol in listed_symbols}):
+    listed_fund_codes = {symbol[2:] for symbol in listed_symbols if _listed_fund(symbol)}
+    for code in sorted(otc_codes | listed_fund_codes):
         schedule("nav", code, 120, lambda c=code: _nav(c, http_get, now))
     for code in sorted(otc_codes):
         if code != "018147":
@@ -363,24 +375,28 @@ def valuations(holdings, *, get_quotes, http_get, db_path, now=None, special_est
                     "跨境" in group.get("market", ""))
         intraday, confirmed, details, meta = None, None, None, None
         if listed:
-            unit_nav, stale_unit_nav = resolve("nav", symbol[2:] if symbol else None)
+            is_fund = _listed_fund(symbol)
+            unit_nav, stale_unit_nav = (
+                resolve("nav", symbol[2:]) if is_fund else (None, True)
+            )
             quote_fields = market or {}
             iopv = quote_fields.get("iopv")
             nav_premium = ((market["price"] / unit_nav["price"] - 1) * 100
                            if market and unit_nav and unit_nav["date"] <= market["date"] else None)
-            meta = {
-                "iopv": iopv, "valuationTime": quote_fields.get("valuationTime"),
-                "source": quote_fields.get("iopvSource"),
-                "premium": (market["price"] / iopv - 1) * 100 if iopv else None,
-                "index": group.get("index"),
-                "bid": quote_fields.get("bid"), "ask": quote_fields.get("ask"),
-                "amount": quote_fields.get("amount"), "spreadBps": quote_fields.get("spreadBps"),
-                "unitNav": unit_nav["price"] if unit_nav else None,
-                "unitNavDate": unit_nav["date"] if unit_nav else None,
-                "unitNavSource": unit_nav["source"] if unit_nav else None,
-                "unitNavStale": stale_unit_nav if unit_nav else None,
-                "navPremium": nav_premium,
-            }
+            if is_fund:
+                meta = {
+                    "iopv": iopv, "valuationTime": quote_fields.get("valuationTime"),
+                    "source": quote_fields.get("iopvSource"),
+                    "premium": (market["price"] / iopv - 1) * 100 if iopv else None,
+                    "index": group.get("index"),
+                    "bid": quote_fields.get("bid"), "ask": quote_fields.get("ask"),
+                    "amount": quote_fields.get("amount"), "spreadBps": quote_fields.get("spreadBps"),
+                    "unitNav": unit_nav["price"] if unit_nav else None,
+                    "unitNavDate": unit_nav["date"] if unit_nav else None,
+                    "unitNavSource": unit_nav["source"] if unit_nav else None,
+                    "unitNavStale": stale_unit_nav if unit_nav else None,
+                    "navPremium": nav_premium,
+                }
             if market:
                 intraday = {**market, "freshness": "realtime", "stale": _stale_stamp(market, stale_market, now)}
             if rows:

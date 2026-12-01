@@ -89,6 +89,61 @@ class PortfolioMarketTests(unittest.TestCase):
         groups, _ = market.catalog()
         self.assertEqual(market._reference(gold, [gold, peer], groups), "sz159937")
 
+    def test_plain_a_share_codes_get_exchange_prefix_without_fund_nav_lookup(self):
+        cases = {
+            "000630": "sz000630",
+            "601058": "sh601058",
+            "688981": "sh688981",
+            "300750": "sz300750",
+            "518680": "sh518680",
+            "159516": "sz159516",
+            "430047": "bj430047",
+            "920001": "bj920001",
+        }
+        for code, expected in cases.items():
+            with self.subTest(code=code):
+                self.assertEqual(
+                    market._listed_symbol(
+                        {"channel": "场内", "symbol": code, "code": code}
+                    ),
+                    expected,
+                )
+
+        stock = {
+            "id": "stock", "symbol": "000630", "code": "000630",
+            "channel": "场内", "underlyingId": "铜陵有色",
+        }
+        requested = []
+
+        def quotes(symbols):
+            requested.extend(symbols)
+            return {
+                "sz000630": {
+                    "price": 5.1, "prevClose": 5, "open": 5,
+                    "time": "2026-12-01 09:59:00", "source": "腾讯",
+                }
+            }
+
+        def http(url, **kwargs):
+            self.assertNotIn("lsjz", url)
+            self.assertNotIn("pingzhongdata", url)
+            self.assertNotIn("fundgz", url)
+            if "fqkline" in url:
+                return json.dumps({"data": {"sz000630": {"day": [
+                    ["2026-11-27", 1, 4.9],
+                    ["2026-11-30", 1, 5.0],
+                ]}}})
+            self.fail(url)
+
+        row = market.valuations(
+            [stock], get_quotes=quotes, http_get=http,
+            db_path=self.db, now=self.now,
+        )["valuations"]["stock"]
+        self.assertIn("sz000630", requested)
+        self.assertEqual(row["intraday"]["price"], 5.1)
+        self.assertEqual(row["confirmed"]["price"], 5.0)
+        self.assertIsNone(row["etfMeta"])
+
     def test_public_estimate_priority(self):
         self.estimates = True
         row = self.valuations([self.fund])["otc"]
