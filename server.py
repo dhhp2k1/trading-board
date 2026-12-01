@@ -22,9 +22,9 @@ from concurrent.futures import TimeoutError as FutureTimeout
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 
 # 版本戳：每次发版改这里。顶栏会显示，桌面启动器也用它判断后台跑的是不是旧版本
-VERSION = "0.8.23"
+VERSION = "0.8.24"
 CHANNEL = "next"
-BUILD = "2026-12-01 12:29"
+BUILD = "2026-12-01 13:16"
 
 PORT = int(os.environ.get("BOARD_PORT", "8765"))
 ROOT = os.path.dirname(os.path.abspath(__file__))
@@ -859,8 +859,8 @@ class Handler(SimpleHTTPRequestHandler):
         except KeyError:
             return self.send_json({"error": "接口不存在"}, 404)
         except Exception as exc:
-            print(f"持仓驾驶舱请求失败：{type(exc).__name__}", file=sys.stderr)
-            return self.send_json({"error": "持仓驾驶舱暂不可用"}, 503)
+            print(f"持仓驾驶舱请求失败：{type(exc).__name__}: {exc}", file=sys.stderr)
+            return self.send_json({"error": f"持仓驾驶舱请求失败 · {type(exc).__name__}: {exc}"}, 503)
 
 
 def take_over_port():

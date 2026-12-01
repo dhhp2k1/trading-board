@@ -218,6 +218,20 @@ let pendingImport;
 let preferenceWrites = Promise.resolve();
 let refreshingSequence = -1;
 
+function asArray(value) {
+  return Array.isArray(value) ? value : [];
+}
+
+function asRecord(value) {
+  return value && typeof value === 'object' && !Array.isArray(value) ? value : {};
+}
+
+function unwrapSnapshot(value) {
+  const response = asRecord(value);
+  const snapshot = asRecord(response.snapshot);
+  return Object.keys(snapshot).length ? snapshot : response;
+}
+
 function escapeHtml(value) {
   return String(value ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 }
@@ -256,17 +270,17 @@ function refreshControls() {
 }
 
 function useSnapshot(data, loadPreferences = false) {
-  const snapshot = data.snapshot || data;
+  const snapshot = unwrapSnapshot(data);
   Object.assign(state, {
-    holdings: snapshot.holdings,
-    transactions: snapshot.transactions,
-    dcaPlans: snapshot.dcaPlans,
-    targetWeights: snapshot.targetWeights,
+    holdings: asArray(snapshot.holdings),
+    transactions: asArray(snapshot.transactions),
+    dcaPlans: asArray(snapshot.dcaPlans),
+    targetWeights: asRecord(snapshot.targetWeights),
     dcaExecutedMonth: snapshot.dcaExecutedMonth ?? 0
   });
-  if (loadPreferences) Object.assign(state, preferenceDefaults, snapshot.preferences || {});
+  if (loadPreferences) Object.assign(state, preferenceDefaults, asRecord(snapshot.preferences));
   state.ready = true;
-  state.ledgerAddNewAsset = !state.holdings.length;
+  state.ledgerAddNewAsset = state.holdings.length === 0;
   refreshControls();
 }
 
@@ -304,7 +318,7 @@ async function refreshValuations(manual = false) {
   try {
     const data = await portfolioApi.call('/valuations');
     if (sequence !== modeSequence) return;
-    state.valuations = data.valuations || {};
+    state.valuations = asRecord(data.valuations);
     if (manual) showToast('估值已刷新');
   } catch (error) {
     if (sequence !== modeSequence) return;
@@ -333,8 +347,8 @@ async function persist(path, payload, message, after) {
   pendingWrite = true;
   try {
     const result = await portfolioApi.call('/' + path, payload);
-    const snapshot = result.snapshot || result;
-    if (snapshot.holdings) useSnapshot(snapshot, path === 'import');
+    const snapshot = unwrapSnapshot(result);
+    if (Array.isArray(snapshot.holdings)) useSnapshot(snapshot, path === 'import');
     else useSnapshot(await portfolioApi.call(), path === 'import');
     if (after) after();
     renderAll();
@@ -477,7 +491,7 @@ function getPortfolioSummary() {
 }
 
 function dateLabel(dates) {
-  const list = [...dates].sort();
+  const list = asArray(dates).filter(Boolean).slice().sort();
   if (!list.length) return '—';
   return list.length === 1 ? list[0] : list[0] + ' 至 ' + list.at(-1);
 }
@@ -510,11 +524,11 @@ function renderValuationDetail(h, m) {
     </div>`;
   }
   if (details) {
-    const list = (details.contributions || []).map(c => `<li class="p-2">
+    const list = asArray(details.contributions).map(c => `<li class="p-2">
       <div>${escapeHtml(c.symbol)} · ${c.kind === 'futures' ? '名义敞口' : '权重'} ${fmtPct(c.weight * 100, false)} · 贡献 ${fmtPct(c.contribution * 100)}</div>
       <div class="text-faint">${escapeHtml(c.source)} ${escapeHtml(c.timestamp)}${c.fxTimestamp ? ' · 汇率 ' + escapeHtml(c.fxTimestamp) : ''}</div>
     </li>`).join('');
-    const missing = (details.missing || []).map(v => escapeHtml(typeof v === 'string' ? v : v.symbol)).join('、');
+    const missing = asArray(details.missing).map(v => escapeHtml(typeof v === 'string' ? v : v.symbol)).join('、');
     extra += `<div class="p-3 rounded-lg subtle-bg space-y-2">
       <div class="font-semibold">持仓穿透估算</div>
       <div>报告日期 ${escapeHtml(details.reportDate || '—')} · 权重覆盖 ${fmtPct(details.coverage * 100, false)} ${details.partial ? '· 部分覆盖' : ''}</div>
@@ -699,7 +713,8 @@ function renderHoldingsTable(summary) {
   // Group by underlying
   const groups = new Map();
   filtered.forEach(h => {
-    const key = state.valuations[h.id]?.underlyingId || h.underlyingId || h.underlying || h.id;
+    const valuation = asRecord(state.valuations[h.id]);
+    const key = valuation.underlying || h.underlyingId || h.underlying || h.id;
     if (!groups.has(key)) groups.set(key, []);
     groups.get(key).push(h);
   });
@@ -1864,10 +1879,14 @@ async function previewLedgerImport(input) {
     const data = JSON.parse(await file.text());
     const result = await portfolioApi.call('/import', { data, confirm: false });
     if (sequence !== modeSequence || state.demo) return;
-    const preview = result.preview || result;
+    const preview = unwrapSnapshot(result);
     pendingImport = { data, revision: preview.revision ?? result.revision };
-    document.getElementById('import-summary').textContent = `${preview.holdings.length} 项持仓 · ${preview.transactions.length} 条流水 · ${preview.dcaPlans.length} 个定投计划`;
-    document.getElementById('import-warnings').textContent = (preview.warnings || []).join(' · ');
+    const holdings = asArray(preview.holdings);
+    const transactions = asArray(preview.transactions);
+    const dcaPlans = asArray(preview.dcaPlans);
+    const warnings = asArray(preview.warnings ?? result.warnings);
+    document.getElementById('import-summary').textContent = `${holdings.length} 项持仓 · ${transactions.length} 条流水 · ${dcaPlans.length} 个定投计划`;
+    document.getElementById('import-warnings').textContent = warnings.join(' · ');
     document.getElementById('import-dialog').showModal();
   } catch (error) {
     showToast('导入预览失败 · ' + error.message);

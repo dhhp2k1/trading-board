@@ -84,6 +84,56 @@ class PortfolioLedgerTest(unittest.TestCase):
             values = dict(connection.execute("SELECT name, value FROM portfolio_settings"))
         self.assertIn("valuationBasis", values["preferences"])
 
+    def test_import_accepts_stale_revision_custom_asset_classes_and_decimal_fees(self):
+        self.ledger.mutate("preferences", {"theme": "dark"})
+        self.ledger.mutate("preferences", {"theme": "light"})
+        classes = ("黄金避险", "现金货币", "稳健固收", "商品资源")
+        assets = [
+            {
+                "id": f"holding-{index}", "symbol": f"00000{index}", "code": f"00000{index}",
+                "name": asset_class, "channel": "场外", "assetClass": asset_class,
+                "underlying": asset_class, "underlyingId": asset_class, "freeDays": 30,
+            }
+            for index, asset_class in enumerate(classes, start=1)
+        ]
+        transactions = [
+            {
+                "id": f"trade-{index}", "holdingId": asset["id"], "date": "2026-11-01",
+                "sequence": index, "side": "buy", "action": "买入",
+                "shares": "10", "price": "2", "fee": f"0.000{index}", "amount": "20",
+            }
+            for index, asset in enumerate(assets, start=1)
+        ]
+        backup = {
+            "revision": 1,
+            "schemaVersion": 1,
+            "kind": "TradingBoardPortfolio",
+            "assets": assets,
+            "calibrations": [],
+            "transactions": transactions,
+            "dcaPlans": [],
+            "preferences": {},
+            "targetWeights": {},
+        }
+
+        preview = self.ledger.mutate("import", {"data": backup})
+        self.assertEqual(preview["revision"], 2)
+        self.assertEqual(
+            {holding["assetClass"] for holding in preview["holdings"]}, set(classes)
+        )
+        self.assertCountEqual(
+            [transaction["fee"] for transaction in preview["transactions"]],
+            [0.0001, 0.0002, 0.0003, 0.0004],
+        )
+
+        committed = self.ledger.mutate(
+            "import", {"data": backup, "confirm": True, "revision": preview["revision"]}
+        )
+        self.assertEqual(committed["revision"], 3)
+        self.assertEqual(
+            {holding["assetClass"] for holding in committed["holdings"]}, set(classes)
+        )
+
     def test_trades_after_same_day_anchor_apply_once(self):
         self.trade("before", 0, 10, 1)
         self.ledger.mutate("calibrations", {"holdingId": "fund", "totalCost": 20})

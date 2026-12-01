@@ -61,3 +61,19 @@ class PortfolioApiTests(TestCase):
             status, _ = self.call(method, resource, payload, origin="https://example.com")
             self.assertEqual(status, 403)
         self.assertFalse(self.ledger.path.exists())
+
+    def test_unexpected_import_error_is_returned_instead_of_masked(self):
+        with patch("portfolio_api.write", side_effect=RuntimeError("specific import failure")):
+            status, result = self.call(
+                "POST", "/api/portfolio/import", {"data": {}, "confirm": False}
+            )
+        self.assertEqual(status, 503)
+        self.assertIn("RuntimeError", result["error"])
+        self.assertIn("specific import failure", result["error"])
+
+    def test_import_validation_error_keeps_real_message(self):
+        status, result = self.call(
+            "POST", "/api/portfolio/import", {"data": {}, "confirm": "yes"}
+        )
+        self.assertEqual(status, 400)
+        self.assertEqual(result["error"], "导入确认必须为布尔值")

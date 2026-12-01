@@ -8,9 +8,26 @@ const portfolioApi = {
       options.headers = { 'Content-Type': 'application/json' };
       options.body = JSON.stringify(payload);
     }
-    const response = await fetch('/api/portfolio' + path, options);
-    const result = await response.json();
-    if (!response.ok) throw new Error(result.error || '请求失败（' + response.status + '）');
+    let response;
+    try {
+      response = await fetch('/api/portfolio' + path, options);
+    } catch (error) {
+      throw new Error('网络请求失败 · ' + (error?.message || String(error)));
+    }
+    const body = await response.text();
+    let result;
+    try {
+      result = body ? JSON.parse(body) : {};
+    } catch {
+      result = undefined;
+    }
+    if (!response.ok) {
+      const detail = result?.error ?? result?.message ?? body.trim();
+      throw new Error(detail || '请求失败（' + response.status + '）');
+    }
+    if (result === undefined) {
+      throw new Error('接口返回了无效的 JSON · ' + (body.trim() || '空响应'));
+    }
     return result;
   }
 };
