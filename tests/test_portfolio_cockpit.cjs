@@ -130,6 +130,10 @@ test('018147 separates observed contributions from confirmed-NAV market value', 
           symbol: 'TSM', kind: 'asset', weight: 0.1, contribution: 0.005,
           source: 'Alpaca 夜盘指示性报价', timestamp: '2026-12-01T07:01:03+00:00',
           fxTimestamp: '2026-12-01T07:01:05+00:00'
+        }, {
+          symbol: 'SOXZ26.CME', kind: 'futures', weight: 0.0724, contribution: 0.001,
+          source: '雅虎行情', timestamp: '2026-12-01T07:01:00+00:00',
+          baselineSource: 'Yahoo 小时收盘价替代基准', baselineTimestamp: '2026-11-27T17:30:00+00:00'
         }]
       }
     };
@@ -141,6 +145,10 @@ test('018147 separates observed contributions from confirmed-NAV market value', 
   assert.match(detail, /部分贡献对应净值 1\.2500/);
   assert.match(detail, /组合按已确认净值计价/);
   assert.match(detail, /Alpaca 夜盘指示性报价 2026-12-01T07:01:03\+00:00 · 汇率 2026-12-01T07:01:05\+00:00/);
+  assert.match(detail, /权重覆盖 10\.00%/);
+  assert.match(detail, /SOXZ26\.CME · 名义敞口 7\.24%/);
+  assert.match(detail, /雅虎行情 2026-12-01T07:01:00\+00:00/);
+  assert.match(detail, /Yahoo 小时收盘价替代基准 · 2026-11-27T17:30:00\+00:00/);
 
   const unconfigured = run(`
     state.valuations.fund.estimateDetails = { overnightStatus: 'unconfigured', coverage: 0, partial: true };

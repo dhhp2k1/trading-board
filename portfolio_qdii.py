@@ -1,10 +1,11 @@
 """018147 observable portfolio contribution, anchored to a confirmed NAV."""
 
 from concurrent.futures import ThreadPoolExecutor, TimeoutError
-from datetime import datetime, time, timedelta, timezone
+from datetime import date, datetime, time, timedelta, timezone
 import json
 import math
 import os
+import re
 from threading import Lock
 from time import monotonic
 from urllib.error import HTTPError
@@ -23,9 +24,14 @@ ASSETS = {
     "DRAM": (0.0294, "USD"), "SMH": (0.0132, "USD"),
 }
 REPORT_NAV = 3_506_349_027.79 + 8_337_640_923.22
+SOX_CONTRACT = "SOXZ26.CME"
+FUTURES_EXPIRY = date(2026, 12, 18)
+# CME published no daily settlement on Thanksgiving 2026 despite Globex trading.
+SOX_NO_SETTLEMENT = {date(2026, 11, 26)}
 FUTURES = {"FNGZ26.NYB": 391_340_291.46 / REPORT_NAV,
-           "SOXZ26.CME": 858_018_064.50 / REPORT_NAV}
+           SOX_CONTRACT: 858_018_064.50 / REPORT_NAV}
 FX = {"USD": "CNY=X", "KRW": "KRWCNY=X", "TWD": "TWDCNY=X"}
+RFC3339 = re.compile(r"(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.(\d{1,9}))?(Z|[+-]\d{2}:\d{2})")
 POOL = ThreadPoolExecutor(max_workers=6, thread_name_prefix="portfolio-qdii")
 REFRESH = ThreadPoolExecutor(max_workers=1, thread_name_prefix="portfolio-qdii-refresh")
 LOCK = Lock()
@@ -39,6 +45,19 @@ def positive(value):
 
 def _fresh_overnight(stamp, observed_at):
     return stamp.tzinfo is not None and timedelta(0) <= observed_at - stamp <= timedelta(seconds=120)
+
+
+def _alpaca_stamp(value, observed_at):
+    match = RFC3339.fullmatch(value)
+    if not match:
+        return None
+    seconds, fraction, offset = match.groups()
+    fraction = fraction or ""
+    micros = fraction[:6].ljust(6, "0")
+    stamp = datetime.fromisoformat(f"{seconds}.{micros}{'+00:00' if offset == 'Z' else offset}")
+    if stamp == observed_at and fraction[6:].strip("0"):
+        return None  # A fractional nanosecond beyond the cutoff must still be rejected.
+    return stamp
 
 
 def _alpaca_quotes(clock, feed, source, headers):
@@ -57,9 +76,9 @@ def _alpaca_quotes(clock, feed, source, headers):
         if not isinstance(quote, dict):
             continue
         try:
-            stamp = datetime.fromisoformat(quote["t"].replace("Z", "+00:00"))
+            stamp = _alpaca_stamp(quote["t"], observed_at)
             bid, ask = quote["bp"], quote["ap"]
-            if _fresh_overnight(stamp, observed_at) and positive(bid) and positive(ask) and bid <= ask:
+            if stamp and _fresh_overnight(stamp, observed_at) and positive(bid) and positive(ask) and bid <= ask:
                 prices[symbol] = (bid + (ask - bid) / 2, stamp, source)
         except (AttributeError, KeyError, TypeError, ValueError, OverflowError):
             continue
@@ -99,19 +118,27 @@ def _anchor_end(meta, stamp):
     return datetime.combine(stamp.date() + timedelta(days=1), time.min, timezone.utc)
 
 
+def _daily_anchor(result, nav_date):
+    stamps = result.get("timestamp") or []
+    closes = (((result.get("indicators") or {}).get("quote") or [{}])[0] or {}).get("close") or []
+    return next(((stamp, close) for stamp, close in zip(stamps, closes)
+                 if positive(stamp) and positive(close)
+                 and datetime.fromtimestamp(stamp, timezone.utc).date() == nav_date), None)
+
+
 def market_values(result, currency, nav_date, now, live=None):
     meta = result.get("meta", {})
     if meta.get("currency") != currency:
         return None
-    stamps = result.get("timestamp") or []
-    closes = (((result.get("indicators") or {}).get("quote") or [{}])[0] or {}).get("close") or []
-    anchor = next(((stamp, close) for stamp, close in zip(stamps, closes)
-                   if positive(stamp) and positive(close)
-                   and datetime.fromtimestamp(stamp, timezone.utc).date() == nav_date), None)
+    anchor = _daily_anchor(result, nav_date)
     if anchor is None:
         return None
     stamp, close = anchor
     anchor_end = _anchor_end(meta, datetime.fromtimestamp(stamp, timezone.utc))
+    return _market_ratio(meta, close, anchor_end, now, live)
+
+
+def _market_ratio(meta, close, anchor_end, now, live=None):
     if now < anchor_end:
         return None
     if live is None or not anchor_end <= live[1] <= now:
@@ -126,6 +153,68 @@ def market_values(result, currency, nav_date, now, live=None):
     if stamp < anchor_end:
         return None
     return price / close, stamp, source
+
+
+def _sox_contract(result):
+    meta = result.get("meta") or {}
+    return meta.get("symbol") == SOX_CONTRACT and meta.get("currency") == "USD"
+
+
+def _sox_history(chart, nav_date, now):
+    if nav_date in SOX_NO_SETTLEMENT or nav_date.weekday() >= 5:
+        return {}, {}
+    try:
+        daily = chart(SOX_CONTRACT, "1mo", "1d")
+    except (OSError, ValueError, KeyError):
+        daily = {}
+    if not _sox_contract(daily):
+        daily = {}
+    if (_daily_anchor(daily, nav_date) or not date.fromisoformat(REPORT_DATE) < nav_date < FUTURES_EXPIRY
+            or nav_date > now.astimezone(timezone.utc).date()):
+        return daily, {}
+    try:
+        hourly = chart(SOX_CONTRACT, "1mo", "1h")
+    except (OSError, ValueError, KeyError):
+        hourly = {}
+    return daily, hourly
+
+
+def _sox_hourly_values(hourly, nav_date, now):
+    if not _sox_contract(hourly):
+        return None, None
+    meta = hourly["meta"]
+    periods = meta.get("tradingPeriods")
+    if meta.get("dataGranularity") not in ("1h", "60m") or not isinstance(periods, list):
+        return None, None
+    midnight = datetime.combine(nav_date, time.min, timezone.utc).timestamp()
+    sessions = []
+    for day_periods in periods:
+        if not isinstance(day_periods, list):
+            continue
+        for period in day_periods:
+            if not isinstance(period, dict):
+                continue
+            start, end, offset = (period.get(k) for k in ("start", "end", "gmtoffset"))
+            if (type(start) is int and type(end) is int and offset in (-21600, -18000, -14400)
+                    and midnight <= start + offset < end + offset < midnight + 86400):
+                sessions.append((start, end))
+    if len(sessions) != 1:
+        return None, None
+    start, end = sessions[0]
+    quoted = meta.get("regularMarketTime")
+    if not positive(quoted) or not end < quoted <= now.timestamp():
+        return None, None
+    series = (((hourly.get("indicators") or {}).get("quote") or [{}])[0] or {})
+    bars = zip(hourly.get("timestamp") or [], series.get("close") or [], series.get("volume") or [])
+    baseline = max(((stamp + 3600, close) for stamp, close, volume in bars
+                    if type(stamp) is int and start <= stamp and stamp + 3600 <= end
+                    and positive(close) and positive(volume)),
+                   default=None, key=lambda bar: bar[0])
+    if baseline is None:
+        return None, None
+    finished, close = baseline
+    session_end = datetime.fromtimestamp(end, timezone.utc)
+    return _market_ratio(meta, close, session_end, now), datetime.fromtimestamp(finished, timezone.utc)
 
 
 def estimate(code, confirmed, now, *, chart, clock=None):
@@ -164,7 +253,8 @@ def _estimate(confirmed, now, chart, overnight, *, clock=None):
     clock = clock if clock is not None else lambda: now
     nav_date = datetime.fromisoformat(confirmed["date"]).date()
     overnight_batch = POOL.submit(overnight, clock)
-    symbols = [*ASSETS, *FUTURES, *FX.values()]
+    sox_history = POOL.submit(_sox_history, chart, nav_date, now)
+    symbols = [*ASSETS, *(symbol for symbol in FUTURES if symbol != SOX_CONTRACT), *FX.values()]
     futures = {symbol: POOL.submit(chart, symbol, "1mo", "1d") for symbol in symbols}
     data = {}
     for symbol, future in futures.items():
@@ -173,6 +263,7 @@ def _estimate(confirmed, now, chart, overnight, *, clock=None):
         except (OSError, ValueError, KeyError):
             data[symbol] = {}
     live, overnight_status = overnight_batch.result()
+    data[SOX_CONTRACT], sox_hourly = sox_history.result()
     observed_at = clock()
     live = {symbol: quote for symbol, quote in live.items() if _fresh_overnight(quote[1], observed_at)}
     if not live and overnight_status in ("boats", "overnight"):
@@ -197,7 +288,10 @@ def _estimate(confirmed, now, chart, overnight, *, clock=None):
     usd = currency_values["USD"]
     for symbol, notional in FUTURES.items():
         local = market_values(data[symbol], "USD", nav_date, observed_at)
-        if not local or not usd or observed_at.date().isoformat() > "2026-12-18":
+        baseline_timestamp = None
+        if not local and symbol == SOX_CONTRACT and sox_hourly:
+            local, baseline_timestamp = _sox_hourly_values(sox_hourly, nav_date, observed_at)
+        if not local or not usd or observed_at.date() > FUTURES_EXPIRY:
             missing.append(f"{symbol}（期货合约或基准不可用）")
             continue
         ratio, stamp, source = local
@@ -206,6 +300,8 @@ def _estimate(confirmed, now, chart, overnight, *, clock=None):
             "symbol": symbol, "kind": "futures", "weight": notional,
             "contribution": notional * (ratio - 1) * fx_ratio,
             "timestamp": stamp.isoformat(), "fxTimestamp": fx_stamp.isoformat(), "source": source,
+            **({"baselineSource": "Yahoo 小时收盘价替代基准",
+                "baselineTimestamp": baseline_timestamp.isoformat()} if baseline_timestamp else {}),
         })
     observed_change = sum(row["contribution"] for row in contributions)
     return {

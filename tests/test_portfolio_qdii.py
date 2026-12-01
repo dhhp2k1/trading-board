@@ -74,6 +74,19 @@ class OvernightQuoteTests(TestCase):
         self.assertEqual(status, "boats")
         self.assertEqual(quotes, {"NVDA": (101, self.now, "Alpaca BOATS")})
 
+    def test_rfc3339_nanoseconds_keep_timezone_and_exclude_submicrosecond_future(self):
+        response = self.batch({
+            "TSM": {"t": "2026-12-01T02:00:59.123456789-05:00", "bp": 100, "ap": 102},
+            "NVDA": {"t": "2026-12-01T07:00:59.987654321Z", "bp": 100, "ap": 102},
+            "MU": {"t": "2026-12-01T07:01:00.000000001Z", "bp": 100, "ap": 102},
+        })
+        with patch("portfolio_qdii.urlopen", return_value=response):
+            quotes, status = overnight_quotes(lambda: self.now)
+        self.assertEqual(status, "boats")
+        self.assertEqual(quotes["TSM"][1].isoformat(), "2026-12-01T02:00:59.123456-05:00")
+        self.assertEqual(quotes["NVDA"][1].isoformat(), "2026-12-01T07:00:59.987654+00:00")
+        self.assertNotIn("MU", quotes)
+
     def test_statuses_are_fixed_and_do_not_expose_provider_errors(self):
         with patch.dict(os.environ, {"APCA_API_SECRET_KEY": ""}):
             with patch("portfolio_qdii.urlopen") as fetch:
@@ -194,3 +207,83 @@ class QdiiContributionTests(TestCase):
         self.assertEqual(result["coverage"], 0)
         self.assertEqual(result["contributions"][0]["kind"], "futures")
         self.assertAlmostEqual(result["contributions"][0]["contribution"], FUTURES[contract] * 0.05 * 1.01)
+
+    def sox_hourly(self, day):
+        def stamp(at):
+            return int(utc(f"{day}T{at}").timestamp())
+        return {
+            "meta": {
+                "symbol": "SOXZ26.CME", "currency": "USD", "dataGranularity": "1h",
+                "regularMarketPrice": 9200, "regularMarketTime": int(self.now.timestamp()),
+                "tradingPeriods": [[{"start": stamp("14:30:00"), "end": stamp("18:00:00"), "gmtoffset": -18000}]],
+            },
+            "timestamp": [stamp(at) for at in ("13:30:00", "14:30:00", "15:30:00", "16:30:00", "16:45:00",
+                                                "17:00:00", "17:30:00", "17:45:00", "18:00:00")],
+            "indicators": {"quote": [{
+                "close": [1, 8918, 9040, 9082.5, 9999, None, 9210, 9999, None],
+                "volume": [50, 19, 70, 37, 0, 50, 0, 50, None],
+            }]},
+        }
+
+    def estimate_sox(self, day, hourly, *, daily_day="2026-11-30"):
+        contract = "SOXZ26.CME"
+        daily = self.series(9150, 9200, "USD")
+        daily["meta"]["symbol"] = contract
+        daily["timestamp"] = [int(utc(daily_day + "T14:30:00").timestamp())]
+        asset = self.series(100, 103, "USD")
+        fx = self.series(7, 7.07, "CNY")
+        for series in (asset, fx):
+            series["timestamp"] = [int(utc(day + "T14:30:00").timestamp())]
+        data = {contract: daily, "TSM": asset, "CNY=X": fx}
+        requests = []
+
+        def chart(symbol, interval_range, interval):
+            self.assertEqual(interval_range, "1mo")
+            if interval == "1h":
+                requests.append(symbol)
+                return hourly
+            return data.get(symbol, {})
+
+        result = _estimate({"price": 2, "date": day}, self.now, chart, lambda _: ({}, "unconfigured"))
+        return result, requests
+
+    def test_sox_falls_back_to_completed_positive_volume_hour_without_changing_asset_coverage(self):
+        for day in ("2026-11-25", "2026-11-27"):
+            with self.subTest(day=day):
+                result, requests = self.estimate_sox(day, self.sox_hourly(day))
+                self.assertEqual(requests, ["SOXZ26.CME"])
+                self.assertAlmostEqual(result["coverage"], ASSETS["TSM"][0])
+                row = next(row for row in result["contributions"] if row["kind"] == "futures")
+                self.assertEqual(row["symbol"], "SOXZ26.CME")
+                self.assertEqual(row["baselineTimestamp"], day + "T17:30:00+00:00")
+                self.assertEqual(row["baselineSource"], "Yahoo 小时收盘价替代基准")
+                self.assertEqual(row["timestamp"], self.now.isoformat())
+                self.assertAlmostEqual(row["contribution"], FUTURES["SOXZ26.CME"] * (9200 / 9082.5 - 1) * 1.01)
+
+    def test_sox_prefers_exact_day_daily_and_skips_nonsettlement_dates(self):
+        day = "2026-11-27"
+        result, requests = self.estimate_sox(day, self.sox_hourly(day), daily_day=day)
+        self.assertEqual(requests, [])
+        row = next(row for row in result["contributions"] if row["kind"] == "futures")
+        self.assertNotIn("baselineSource", row)
+        for day in ("2026-11-26", "2026-11-28"):
+            with self.subTest(day=day):
+                result, requests = self.estimate_sox(day, self.sox_hourly(day), daily_day=day)
+                self.assertEqual(requests, [])
+                self.assertIn("SOXZ26.CME（期货合约或基准不可用）", result["missing"])
+
+    def test_sox_hourly_rejects_unverified_session_wrong_contract_and_bad_quote(self):
+        day = "2026-11-27"
+        for override in (
+            {"tradingPeriods": []},
+            {"tradingPeriods": self.sox_hourly("2026-11-30")["meta"]["tradingPeriods"]},
+            {"symbol": "^SOX"}, {"symbol": "SOX=F"}, {"currency": "CNY"}, {"dataGranularity": "1d"},
+            {"regularMarketTime": int(utc(day + "T18:00:00").timestamp())},
+            {"regularMarketTime": int(self.now.timestamp()) + 1},
+        ):
+            with self.subTest(override=override):
+                hourly = self.sox_hourly(day)
+                hourly["meta"].update(override)
+                result, requests = self.estimate_sox(day, hourly)
+                self.assertEqual(requests, ["SOXZ26.CME"])
+                self.assertIn("SOXZ26.CME（期货合约或基准不可用）", result["missing"])

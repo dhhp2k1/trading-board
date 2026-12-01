@@ -553,6 +553,7 @@ function renderValuationDetail(h, m) {
     const list = asArray(details.contributions).map(c => `<li class="p-2">
       <div>${escapeHtml(c.symbol)} · ${c.kind === 'futures' ? '名义敞口' : '权重'} ${fmtPct(c.weight * 100, false)} · 贡献 ${fmtPct(c.contribution * 100)}</div>
       <div class="text-faint">${escapeHtml(c.source)} ${escapeHtml(c.timestamp)}${c.fxTimestamp ? ' · 汇率 ' + escapeHtml(c.fxTimestamp) : ''}</div>
+      ${c.baselineSource && c.baselineTimestamp ? `<div class="text-faint">${escapeHtml(c.baselineSource)} · ${escapeHtml(c.baselineTimestamp)}</div>` : ''}
     </li>`).join('');
     const missing = asArray(details.missing).map(v => escapeHtml(typeof v === 'string' ? v : v.symbol)).join('、');
     extra += `<div class="p-3 rounded-lg subtle-bg space-y-2">
