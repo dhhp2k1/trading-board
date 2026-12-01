@@ -1,0 +1,1921 @@
+// ------------------------------------------------------------------------
+// 1. INITIAL REALISTIC DATASET
+// ------------------------------------------------------------------------
+const DEFAULT_HOLDINGS = [
+  {
+    id: 'h-513180',
+    code: '513180',
+    name: '恒生科技ETF',
+    channel: '场内',
+    assetClass: '权益成长',
+    underlying: '恒生科技',
+    freshness: '● 实时',
+    freshnessType: 'live',
+    shares: 78000,
+    avgCost: 0.5620,
+    priceIntraday: 0.6180,
+    prevClose: 0.6090,
+    navConfirmed: 0.6090,
+    prevConfirmed: 0.6040,
+    etfMeta: { premium: '+0.14%', turnover: '32.8亿', spread: '0.001' }
+  },
+  {
+    id: 'h-013403',
+    code: '013403',
+    name: '华夏恒生科技联接C',
+    channel: '场外',
+    assetClass: '权益成长',
+    underlying: '恒生科技',
+    freshness: '◐ 盘中估',
+    freshnessType: 'est',
+    shares: 36500,
+    avgCost: 0.7150,
+    priceIntraday: 0.7840,
+    prevClose: 0.7730,
+    navConfirmed: 0.7730,
+    prevConfirmed: 0.7670,
+    otcMeta: { holdDays: 24, freeDays: 7, confirmRule: 'T+1 确认份额', feeRate: '0申购费 · 0.30%/年销售服务费' }
+  },
+  {
+    id: 'h-159201',
+    code: '159201',
+    name: '自由现金流ETF',
+    channel: '场内',
+    assetClass: '红利价值',
+    underlying: '自由现金流',
+    freshness: '● 实时',
+    freshnessType: 'live',
+    shares: 45000,
+    avgCost: 1.0120,
+    priceIntraday: 1.0860,
+    prevClose: 1.0910,
+    navConfirmed: 1.0910,
+    prevConfirmed: 1.0840,
+    etfMeta: { premium: '-0.06%', turnover: '6.4亿', spread: '0.001' }
+  },
+  {
+    id: 'h-518880',
+    code: '518880',
+    name: '黄金ETF',
+    channel: '场内',
+    assetClass: '黄金避险',
+    underlying: '现货黄金',
+    freshness: '● 实时',
+    freshnessType: 'live',
+    shares: 6500,
+    avgCost: 5.4200,
+    priceIntraday: 6.1850,
+    prevClose: 6.1420,
+    navConfirmed: 6.1420,
+    prevConfirmed: 6.1100,
+    etfMeta: { premium: '+0.08%', turnover: '18.2亿', spread: '0.002' }
+  },
+  {
+    id: 'h-002611',
+    code: '002611',
+    name: '博时黄金联接C',
+    channel: '场外',
+    assetClass: '黄金避险',
+    underlying: '现货黄金',
+    freshness: '◐ 盘中估',
+    freshnessType: 'est',
+    shares: 8400,
+    avgCost: 2.0850,
+    priceIntraday: 2.3820,
+    prevClose: 2.3660,
+    navConfirmed: 2.3660,
+    prevConfirmed: 2.3540,
+    otcMeta: { holdDays: 18, freeDays: 30, confirmRule: 'T+1 确认份额', feeRate: '0申购费 · 持有≥30天免赎回费' }
+  },
+  {
+    id: 'h-006479',
+    code: '006479',
+    name: '广发纳指100ETF联接C',
+    channel: '场外',
+    assetClass: '海外权益',
+    underlying: '纳斯达克100',
+    freshness: '○ T-2 QDII',
+    freshnessType: 'lag',
+    shares: 15800,
+    avgCost: 2.4100,
+    priceIntraday: 2.9450,
+    prevClose: 2.9210,
+    navConfirmed: 2.9210,
+    prevConfirmed: 2.9050,
+    otcMeta: { holdDays: 65, freeDays: 7, confirmRule: 'T+2 QDII 确认', feeRate: '0申购费 · 持有≥7天免赎回费' }
+  },
+  {
+    id: 'h-070009',
+    code: '070009',
+    name: '嘉实超短债C',
+    channel: '场外',
+    assetClass: '固收防御',
+    underlying: '国内短债',
+    freshness: '○ T-1 净值',
+    freshnessType: 'lag',
+    shares: 38000,
+    avgCost: 1.0720,
+    priceIntraday: 1.0985,
+    prevClose: 1.0982,
+    navConfirmed: 1.0982,
+    prevConfirmed: 1.0979,
+    otcMeta: { holdDays: 112, freeDays: 7, confirmRule: 'T+1 确认份额', feeRate: '0申购费 · 持有≥7天免赎回费' }
+  }
+];
+
+const DEFAULT_TARGETS = {
+  '权益成长': 28,
+  '红利价值': 20,
+  '海外权益': 18,
+  '黄金避险': 18,
+  '固收防御': 16
+};
+
+const DEFAULT_DCA_PLANS = [
+  {
+    id: 'dca-1',
+    holdingId: 'h-013403',
+    freq: '每周',
+    dayLabel: '周四',
+    amount: 500,
+    strategy: '低估加码 +30%',
+    active: true,
+    skipped: false,
+    nextDate: '2026-12-03 15:00'
+  },
+  {
+    id: 'dca-2',
+    holdingId: 'h-002611',
+    freq: '每周',
+    dayLabel: '周一',
+    amount: 400,
+    strategy: '普通定额',
+    active: true,
+    skipped: false,
+    nextDate: '2026-12-07 15:00'
+  },
+  {
+    id: 'dca-3',
+    holdingId: 'h-006479',
+    freq: '每月',
+    dayLabel: '1日 / 15日',
+    amount: 1000,
+    strategy: '普通定额',
+    active: true,
+    skipped: false,
+    nextDate: '2026-12-01 15:00'
+  }
+];
+
+const DEFAULT_TRANSACTIONS = [
+  { id: 'tx-1', date: '2026-11-28', holdingId: 'h-013403', action: '买入', shares: 646.83, price: 0.7730, amount: 500.00, fee: 0, note: '周四定投自动扣款' },
+  { id: 'tx-2', date: '2026-11-25', holdingId: 'h-002611', action: '买入', shares: 169.06, price: 2.3660, amount: 400.00, fee: 0, note: '周一定投自动扣款' },
+  { id: 'tx-3', date: '2026-11-20', holdingId: 'h-159201', action: '买入', shares: 5000, price: 1.0720, amount: 5360.00, fee: 1.50, note: '场内逢低补仓' },
+  { id: 'tx-4', date: '2026-11-15', holdingId: 'h-006479', action: '买入', shares: 342.35, price: 2.9210, amount: 1000.00, fee: 0, note: '半月定投' },
+  { id: 'tx-5', date: '2026-11-10', holdingId: 'h-518880', action: '卖出', shares: 1000, price: 6.1900, amount: 6190.00, fee: 1.80, note: '超配止盈再平衡' }
+];
+
+// ------------------------------------------------------------------------
+// 2. REACTIVE STATE
+// ------------------------------------------------------------------------
+let state = {
+  theme: 'light',
+  colorMode: 'cn',
+  privacy: false,
+  valuationBasis: 'intraday', // 'intraday' | 'confirmed'
+  filterChannel: 'all', // 'all' | '场内' | '场外' | 'dca'
+  searchQuery: '',
+  mergeUnderlying: true,
+  expandedGroups: new Set(['恒生科技', '现货黄金']),
+  inlineCalibrate: false,
+  editingTargets: false,
+  tempTargets: { ...DEFAULT_TARGETS },
+  holdings: [],
+  targetWeights: {},
+  dcaPlans: [],
+  dcaExecutedMonth: 0,
+  transactions: [],
+  // Active Drawer state
+  activeDrawer: null, // 'holding' | 'dca' | 'ledger' | null
+  selectedHoldingId: null,
+  holdingDrawerTab: 'overview', // 'overview' | 'dca' | 'ledger'
+  ledgerDrawerTab: 'tx', // 'tx' | 'log'
+  ledgerLogFilter: 'all',
+  showNewDcaForm: false,
+  editingDcaId: null,
+  ledgerAddNewAsset: false,
+  valuations: {},
+  valuationError: '',
+  ready: false,
+  demo: false
+};
+
+
+const preferenceDefaults = { theme: 'light', colorMode: 'cn', privacy: false, valuationBasis: 'intraday', mergeUnderlying: true };
+let modeSequence = 0;
+let pendingWrite = false;
+let pendingImport;
+let preferenceWrites = Promise.resolve();
+let refreshingSequence = -1;
+
+function escapeHtml(value) {
+  return String(value ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
+}
+
+function eventArg(value) {
+  return escapeHtml(JSON.stringify(value));
+}
+
+function accountSuffix(holding) {
+  return new Set(state.holdings.map(h => h.account).filter(Boolean)).size > 1 && holding.account
+    ? ' · ' + escapeHtml(holding.account) : '';
+}
+
+function today() {
+  return new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Shanghai' }).format(new Date());
+}
+
+function refreshControls() {
+  document.documentElement.dataset.theme = state.theme;
+  document.documentElement.dataset.color = state.colorMode;
+  document.documentElement.dataset.privacy = state.privacy;
+  document.getElementById('ico-moon').classList.toggle('hidden', state.theme === 'dark');
+  document.getElementById('ico-sun').classList.toggle('hidden', state.theme === 'light');
+  document.getElementById('ico-eye').classList.toggle('hidden', state.privacy);
+  document.getElementById('ico-eye-off').classList.toggle('hidden', !state.privacy);
+  document.getElementById('lbl-color-mode').textContent = state.colorMode === 'cn' ? '红涨绿跌' : '绿涨红跌';
+  document.getElementById('toggle-merge').dataset.on = state.mergeUnderlying;
+  for (const basis of ['intraday', 'confirmed']) {
+    for (const id of ['val-' + basis, 'val-' + basis + '-m']) {
+      const btn = document.getElementById(id);
+      btn.classList.toggle('seg-active', basis === state.valuationBasis);
+      btn.classList.toggle('text-muted', basis !== state.valuationBasis);
+      btn.setAttribute('aria-pressed', basis === state.valuationBasis);
+    }
+  }
+}
+
+function useSnapshot(data, loadPreferences = false) {
+  const snapshot = data.snapshot || data;
+  Object.assign(state, {
+    holdings: snapshot.holdings,
+    transactions: snapshot.transactions,
+    dcaPlans: snapshot.dcaPlans,
+    targetWeights: snapshot.targetWeights,
+    dcaExecutedMonth: snapshot.dcaExecutedMonth ?? 0
+  });
+  if (loadPreferences) Object.assign(state, preferenceDefaults, snapshot.preferences || {});
+  state.ready = true;
+  state.ledgerAddNewAsset = !state.holdings.length;
+  refreshControls();
+}
+
+async function loadWorkspace() {
+  const sequence = ++modeSequence;
+  state.ready = false;
+  state.valuationError = '';
+  try {
+    const data = await portfolioApi.call();
+    if (sequence !== modeSequence) return;
+    useSnapshot(data, true);
+    renderAll();
+    await refreshValuations();
+  } catch (error) {
+    if (sequence !== modeSequence) return;
+    state.valuationError = '读取账本失败 · ' + error.message;
+    renderAll();
+  }
+}
+
+async function refreshValuations(manual = false) {
+  if (state.demo) return;
+  if (!state.ready) return loadWorkspace();
+  if (!state.holdings.some(h => h.shares > 0)) {
+    state.valuations = {};
+    renderAll();
+    return;
+  }
+  const sequence = modeSequence;
+  if (refreshingSequence === sequence) return;
+  refreshingSequence = sequence;
+  const refreshButton = document.getElementById('refresh-valuations');
+  refreshButton.disabled = true;
+  state.valuationError = '';
+  try {
+    const data = await portfolioApi.call('/valuations');
+    if (sequence !== modeSequence) return;
+    state.valuations = data.valuations || {};
+    if (manual) showToast('估值已刷新');
+  } catch (error) {
+    if (sequence !== modeSequence) return;
+    state.valuationError = '估值加载失败 · ' + error.message;
+  } finally {
+    if (refreshingSequence === sequence) {
+      refreshingSequence = -1;
+      refreshButton.disabled = false;
+    }
+  }
+  if (sequence === modeSequence) renderAll(true);
+}
+
+function updatePreference(key, value) {
+  state[key] = value;
+  refreshControls();
+  renderAll();
+  if (state.demo) return;
+  preferenceWrites = preferenceWrites.then(() => portfolioApi.call('/preferences', { [key]: value })).catch(error => {
+    showToast('偏好保存失败 · ' + error.message);
+  });
+}
+
+async function persist(path, payload, message, after) {
+  if (!state.ready || pendingWrite || state.demo) return;
+  pendingWrite = true;
+  try {
+    const result = await portfolioApi.call('/' + path, payload);
+    const snapshot = result.snapshot || result;
+    if (snapshot.holdings) useSnapshot(snapshot, path === 'import');
+    else useSnapshot(await portfolioApi.call(), path === 'import');
+    if (after) after();
+    renderAll();
+    if (message) showToast(message);
+    if (['transactions', 'calibrations', 'import'].includes(path)) await refreshValuations();
+  } catch (error) {
+    showToast(error.message);
+    return false;
+  } finally {
+    pendingWrite = false;
+  }
+  return true;
+}
+
+function switchWorkspaceMode() {
+  if (pendingWrite) return;
+  closeAllDrawers();
+  state.valuations = {};
+  state.valuationError = '';
+  state.demo = !state.demo;
+  state.inlineCalibrate = false;
+  state.editingTargets = false;
+  state.showNewDcaForm = false;
+  state.searchQuery = '';
+  document.getElementById('search-input').value = '';
+  document.getElementById('lbl-inline-calibrate').textContent = '快速校准';
+  document.getElementById('calibrate-banner').classList.add('hidden');
+  document.getElementById('btn-inline-calibrate').classList.remove('border-[var(--accent)]', 'text-accent');
+  if (state.demo) {
+    ++modeSequence;
+    Object.assign(state, preferenceDefaults);
+    state.dcaExecutedMonth = 3500;
+    state.ready = true;
+    state.ledgerAddNewAsset = false;
+    resetDemoData();
+  } else {
+    Object.assign(state, { ready: false, holdings: [], transactions: [], dcaPlans: [], targetWeights: {}, dcaExecutedMonth: 0 });
+    renderAll();
+    loadWorkspace();
+  }
+  refreshControls();
+  setFilterChannel('all');
+}
+
+// ------------------------------------------------------------------------
+// 3. FORMATTERS & COMPUTED METRICS
+// ------------------------------------------------------------------------
+function fmtMoney(n, showSign = false) {
+  if (!Number.isFinite(n)) return '—';
+  if (state.privacy) return '••••••';
+  const abs = Math.abs(n).toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  if (showSign) return (n > 0 ? '+¥' : n < 0 ? '-¥' : '¥') + abs;
+  return (n < 0 ? '-¥' : '¥') + abs;
+}
+
+function fmtMoneyInt(n) {
+  if (!Number.isFinite(n)) return '—';
+  if (state.privacy) return '••••';
+  return '¥' + Math.round(Math.abs(n)).toLocaleString('zh-CN');
+}
+
+function fmtShares(n) {
+  if (state.privacy) return '••••';
+  return Number(n).toLocaleString('zh-CN', { maximumFractionDigits: 2 });
+}
+
+function fmtPct(n, showSign = true) {
+  if (!Number.isFinite(n)) return '—';
+  const s = showSign && n > 0 ? '+' : '';
+  return s + n.toFixed(2) + '%';
+}
+
+function signClass(n) {
+  if (n > 0.0001) return 'text-up';
+  if (n < -0.0001) return 'text-down';
+  return 'text-muted';
+}
+
+function signBgClass(n) {
+  if (n > 0.0001) return 'bg-up';
+  if (n < -0.0001) return 'bg-down';
+  return 'subtle-bg text-muted';
+}
+
+function getHoldingMetrics(h) {
+  const record = state.valuations[h.id];
+  const intraday = state.valuationBasis === 'intraday';
+  const quote = state.demo ? {
+    price: intraday ? h.priceIntraday : h.navConfirmed,
+    previous: intraday ? h.prevClose : h.prevConfirmed,
+    date: '2026-11-30',
+    freshness: intraday ? (h.channel === '场内' ? 'realtime' : 'estimated') : 'confirmed'
+  } : record?.[state.valuationBasis];
+  const price = Number.isFinite(quote?.price) && quote.price > 0 ? quote.price : NaN;
+  const prev = Number.isFinite(quote?.previous) && quote.previous > 0 && !quote.fallback && !quote.incomplete
+    ? quote.previous : NaN;
+  const value = h.shares * price;
+  const cost = h.shares * h.avgCost;
+  const dailyPnl = h.shares * (price - prev);
+  const dailyPct = (price - prev) / prev * 100;
+  const totalPnl = value - cost;
+  const totalPct = cost > 0 ? (totalPnl / cost) * 100 : NaN;
+  return { quote, record, price, prev, value, cost, dailyPnl, dailyPct, totalPnl, totalPct };
+}
+
+function getPortfolioSummary() {
+  let value = 0, totalCost = 0, coveredCost = 0, daily = 0, baseline = 0, onExchangeVal = 0, offExchangeVal = 0;
+  let holdings = 0, covered = 0, comparable = 0;
+  const byClass = Object.create(null);
+  const dates = new Set();
+  const dailyDates = new Set();
+
+  state.holdings.filter(h => h.shares > 0).forEach(h => {
+    holdings++;
+    const m = getHoldingMetrics(h);
+    totalCost += m.cost;
+    if (!Number.isFinite(m.value)) return;
+    covered++;
+    value += m.value;
+    coveredCost += m.cost;
+    if (m.quote.date) dates.add(m.quote.date);
+    if (h.channel === '场内') onExchangeVal += m.value;
+    else offExchangeVal += m.value;
+    byClass[h.assetClass] = (byClass[h.assetClass] || 0) + m.value;
+    if (!Number.isFinite(m.dailyPnl)) return;
+    comparable++;
+    daily += m.dailyPnl;
+    baseline += h.shares * m.prev;
+    if (m.quote.date) dailyDates.add(m.quote.date);
+  });
+
+  const totalValue = covered ? value : NaN;
+  const totalPnl = covered ? value - coveredCost : NaN;
+  const totalPct = coveredCost > 0 ? totalPnl / coveredCost * 100 : NaN;
+  const dailyPnl = comparable ? daily : NaN;
+  const dailyPct = baseline > 0 ? daily / baseline * 100 : NaN;
+  const onPct = value > 0 ? onExchangeVal / value * 100 : 0;
+  const offPct = value > 0 ? offExchangeVal / value * 100 : 0;
+  return { totalValue, totalCost, totalPnl, totalPct, dailyPnl, dailyPct, onPct, offPct, byClass, holdings, covered, comparable, dates, dailyDates };
+}
+
+function dateLabel(dates) {
+  const list = [...dates].sort();
+  if (!list.length) return '—';
+  return list.length === 1 ? list[0] : list[0] + ' 至 ' + list.at(-1);
+}
+
+function priceLabel(price, form = false) {
+  return Number.isFinite(price) ? price.toFixed(4) : form ? '' : '—';
+}
+
+function quoteLabel(quote) {
+  if (!quote) return '暂无估值';
+  const label = {
+    realtime: '场内行情', estimated: '盘中估算', confirmed: '确认净值',
+    qdii_lag: 'QDII 净值滞后', market: '场内行情', close: '收盘价'
+  }[quote.freshness] || '估值';
+  return [quote.method === 'close' ? '确认收盘价' : label, quote.fallback && '回退', quote.incomplete && '覆盖不足', quote.stale && '滞后', quote.date]
+    .filter(Boolean).map(escapeHtml).join(' · ');
+}
+
+function renderValuationDetail(h, m) {
+  const etf = m.record?.etfMeta;
+  const details = m.record?.estimateDetails;
+  const numbers = (value, suffix = '') => Number.isFinite(value) ? escapeHtml(value) + suffix : '—';
+  let extra = '';
+  if (etf) {
+    extra = `<div class="p-3 rounded-lg subtle-bg space-y-2">
+      <div class="font-semibold">场内 ETF</div>
+      <div>IOPV ${numbers(etf.iopv)} · 折溢价 ${numbers(etf.premium, '%')} · 买卖价差 ${numbers(etf.spreadBps, ' bp')}</div>
+      <div class="text-faint">${escapeHtml(etf.index)} ${escapeHtml(etf.valuationTime)}</div>
+      ${etf.unitNav ? `<div>单位净值 ${numbers(etf.unitNav)} · 净值折溢价 ${numbers(etf.navPremium, '%')} · ${escapeHtml(etf.navDate || etf.unitNavDate || '—')}</div>` : ''}
+    </div>`;
+  }
+  if (details) {
+    const list = (details.contributions || []).map(c => `<li class="p-2">
+      <div>${escapeHtml(c.symbol)} · ${c.kind === 'futures' ? '名义敞口' : '权重'} ${fmtPct(c.weight * 100, false)} · 贡献 ${fmtPct(c.contribution * 100)}</div>
+      <div class="text-faint">${escapeHtml(c.source)} ${escapeHtml(c.timestamp)}${c.fxTimestamp ? ' · 汇率 ' + escapeHtml(c.fxTimestamp) : ''}</div>
+    </li>`).join('');
+    const missing = (details.missing || []).map(v => escapeHtml(typeof v === 'string' ? v : v.symbol)).join('、');
+    extra += `<div class="p-3 rounded-lg subtle-bg space-y-2">
+      <div class="font-semibold">持仓穿透估算</div>
+      <div>报告日期 ${escapeHtml(details.reportDate || '—')} · 权重覆盖 ${fmtPct(details.coverage * 100, false)} ${details.partial ? '· 部分覆盖' : ''}</div>
+      <div>观察估值 ${priceLabel(details.price)} · 基准 ${escapeHtml(details.baselineDate || '—')} ${priceLabel(details.baselinePrice)}</div>
+      ${list ? '<ul>' + list + '</ul>' : ''}
+      ${missing ? '<div class="text-muted">缺失成分 ' + missing + '</div>' : ''}
+    </div>`;
+  }
+  if (h.channel === '场外') {
+    extra += `<div class="p-3 rounded-lg subtle-bg space-y-2">
+      <div class="font-semibold">免赎回费持有进度</div>
+      <div>免赎回门槛 ${Number.isFinite(h.freeDays) ? h.freeDays + ' 天' : '待确认'}</div>
+      <div>已满足门槛 ${fmtShares(h.freeShares ?? 0)} 份 · ${Number.isFinite(h.freeRatio) ? fmtPct(h.freeRatio * 100, false) : '比例待确认'}</div>
+      ${Number.isFinite(h.freeRatio) ? `<div class="h-2 rounded-full overflow-hidden" style="background: var(--bar-track);">
+        <div class="h-full bg-emerald-500" style="width:${Math.max(0, Math.min(100, h.freeRatio * 100))}%"></div>
+      </div>` : ''}
+    </div>`;
+  }
+  const provenance = [m.quote?.source, m.quote?.timestamp, m.quote?.baselineDate && '基准 ' + m.quote.baselineDate]
+    .filter(Boolean).map(escapeHtml).join(' · ');
+  return `<div class="valuation-detail space-y-3 text-xs">
+    <div class="p-3 rounded-lg border border-hair space-y-2">
+      <div class="font-semibold">${quoteLabel(m.quote)}</div>
+      <div class="text-muted">${provenance}</div>
+      <div class="text-muted">${h.channel === '场内' ? '确认收盘价日期' : '确认净值日期'} ${escapeHtml(m.record?.confirmed_nav_date || m.record?.confirmed?.date || '—')}</div>
+    </div>
+    ${extra}
+  </div>`;
+}
+
+function getMonthlyDcaCommitment() {
+  return state.dcaPlans.filter(p => p.active).reduce((sum, p) => {
+    if (p.freq === '每周') return sum + p.amount * 4;
+    if (p.freq === '每两周') return sum + p.amount * 2;
+    if (p.freq === '每月') return sum + (p.dayLabel.includes('/') ? p.amount * 2 : p.amount);
+    return sum + p.amount;
+  }, 0);
+}
+
+function getDcaForHolding(holdingId) {
+  return state.dcaPlans.find(p => p.holdingId === holdingId && p.active);
+}
+
+// ------------------------------------------------------------------------
+// 4. MASTER RENDER PIPELINE
+// ------------------------------------------------------------------------
+function renderAll(keepForms = false) {
+  const summary = getPortfolioSummary();
+  renderTopBar();
+  renderKpis(summary);
+  if (!keepForms || !state.inlineCalibrate) renderHoldingsTable(summary);
+  if (!keepForms || !state.editingTargets) renderRebalanceCard(summary);
+  renderUpcomingDcaFeed();
+
+  // Re-render open drawer if any
+  if (state.activeDrawer === 'holding' && state.selectedHoldingId && (!keepForms || state.holdingDrawerTab === 'overview')) renderHoldingDrawer();
+  if (!keepForms && state.activeDrawer === 'dca') renderDcaDrawer();
+  if (!keepForms && state.activeDrawer === 'ledger') renderLedgerDrawer();
+}
+
+function renderTopBar() {
+  const activeDcaCount = state.dcaPlans.filter(p => p.active).length;
+  document.getElementById('top-dca-badge').textContent = activeDcaCount;
+  document.getElementById('mode-switch').textContent = state.demo ? '返回真实账本' : '查看示例';
+  document.getElementById('refresh-valuations').hidden = state.demo;
+  document.getElementById('holding-pnl-label').textContent = state.valuationBasis === 'intraday' ? '估算期盈亏' : '确认期盈亏';
+  document.getElementById('portfolio-status').textContent = state.demo ? '示例预览 · 修改仅在本次预览保留'
+    : state.valuationError || (state.ready ? '本地真实账本' : '正在读取本地账本…');
+}
+
+// ------------------------------------------------------------------------
+// 5. KPI STRIP (4 Equal Cards)
+// ------------------------------------------------------------------------
+function renderKpis(s) {
+  const monthlyTarget = getMonthlyDcaCommitment();
+  const dcaPct = monthlyTarget ? Math.min(100, Math.round((state.dcaExecutedMonth / monthlyTarget) * 100)) : 0;
+  const nextPlan = state.dcaPlans.filter(p => p.active && !p.skipped).sort((a, b) => a.nextDate.localeCompare(b.nextDate))[0];
+  const nextHolding = nextPlan ? state.holdings.find(h => h.id === nextPlan.holdingId) : null;
+  const basisLabel = state.valuationBasis === 'intraday' ? '估算期内盈亏' : '确认期内盈亏';
+
+  document.getElementById('kpi-strip').innerHTML = `
+    <!-- Card 1: 总资产 -->
+    <div class="card rounded-xl p-4 flex flex-col justify-between">
+      <div class="flex items-center justify-between text-xs text-muted">
+        <span>${s.covered < s.holdings ? '已估值资产' : '总资产'} (CNY)</span>
+        <span class="mono text-[11px] text-faint">${state.valuationBasis === 'intraday' ? '盘中口径' : '确认口径'}</span>
+      </div>
+      <div class="mono text-2xl font-semibold tracking-tight mt-2">${fmtMoney(s.totalValue)}</div>
+      <div class="mt-3 space-y-1.5">
+        <div class="text-[11px] text-faint">估值覆盖 ${s.covered}/${s.holdings} · ${escapeHtml(dateLabel(s.dates))}</div>
+        <div class="h-1.5 w-full rounded-full overflow-hidden flex" style="background: var(--bar-track);">
+          <div class="h-full bg-slate-800 dark:bg-slate-200 transition-all" style="width:${s.onPct.toFixed(1)}%"></div>
+          <div class="h-full bg-blue-600/70 dark:bg-blue-400/70 transition-all" style="width:${s.offPct.toFixed(1)}%"></div>
+        </div>
+        <div class="flex items-center justify-between text-[11px] text-muted mono">
+          <span class="flex items-center gap-1"><span class="w-1.5 h-1.5 rounded-full bg-slate-800 dark:bg-slate-200"></span>场内 ${s.onPct.toFixed(1)}%</span>
+          <span class="flex items-center gap-1"><span class="w-1.5 h-1.5 rounded-full bg-blue-600/70 dark:bg-blue-400/70"></span>场外 ${s.offPct.toFixed(1)}%</span>
+        </div>
+      </div>
+    </div>
+
+    <!-- Card 2: 今日盈亏 -->
+    <div class="card rounded-xl p-4 flex flex-col justify-between">
+      <div class="flex items-center justify-between text-xs text-muted">
+        <span>${basisLabel}</span>
+        <span class="mono text-[11px] px-1.5 py-0.5 rounded font-medium ${signBgClass(s.dailyPct)}">${fmtPct(s.dailyPct)}</span>
+      </div>
+      <div class="mono text-2xl font-semibold tracking-tight mt-2 ${signClass(s.dailyPnl)}">${fmtMoney(s.dailyPnl, true)}</div>
+      <div class="mt-3 text-[11px] text-faint flex items-center justify-between">
+        <span>可比较 ${s.comparable}/${s.holdings}</span>
+        <span class="mono">${escapeHtml(dateLabel(s.dailyDates))}</span>
+      </div>
+    </div>
+
+    <!-- Card 3: 累计持仓收益 -->
+    <div class="card rounded-xl p-4 flex flex-col justify-between">
+      <div class="flex items-center justify-between text-xs text-muted">
+        <span>${s.covered < s.holdings ? '已估值持仓收益' : '累计持仓收益'}</span>
+        <span class="mono text-[11px] px-1.5 py-0.5 rounded font-medium ${signBgClass(s.totalPct)}">${fmtPct(s.totalPct)}</span>
+      </div>
+      <div class="mono text-2xl font-semibold tracking-tight mt-2 ${signClass(s.totalPnl)}">${fmtMoney(s.totalPnl, true)}</div>
+      <div class="mt-3 text-[11px] text-muted flex items-center justify-between">
+        <span>总持仓成本</span>
+        <span class="mono font-medium">${fmtMoney(s.totalCost)}</span>
+      </div>
+    </div>
+
+    <!-- Card 4: 本月定投进度 (Interactive DCA Pulse Card) -->
+    <div onclick="openDcaDrawer()" class="card rounded-xl p-4 flex flex-col justify-between cursor-pointer hover:border-[var(--accent)] transition-colors group">
+      <div class="flex items-center justify-between text-xs text-muted">
+        <span class="flex items-center gap-1.5 font-medium text-main">
+          <span>本月定投进度</span>
+        </span>
+        <span class="mono text-[11px] text-accent group-hover:underline">管理 →</span>
+      </div>
+      <div class="mt-2 flex items-baseline justify-between gap-2">
+        <div class="mono text-lg font-semibold">${fmtMoneyInt(state.dcaExecutedMonth)} <span class="text-xs font-normal text-faint">/ ${fmtMoneyInt(monthlyTarget)}</span></div>
+        <span class="mono text-xs font-medium text-muted">${monthlyTarget ? dcaPct + '%' : '—'}</span>
+      </div>
+      <div class="mt-2.5 space-y-1.5">
+        <div class="h-1.5 w-full rounded-full overflow-hidden" style="background: var(--bar-track);">
+          <div class="h-full rounded-full transition-all" style="width:${dcaPct}%; background: var(--accent);"></div>
+        </div>
+        <div class="text-[11px] text-muted truncate">
+          ${nextPlan && nextHolding
+            ? `下次：<span class="mono">${escapeHtml(nextPlan.nextDate || nextPlan.dayLabel || '—')}</span> · ${escapeHtml(nextHolding.name)}`
+            : '暂无待执行定投计划'}
+        </div>
+      </div>
+    </div>
+  `;
+}
+
+// ------------------------------------------------------------------------
+// 6. UNIFIED HOLDINGS TABLE (Merge Underlying + Inline Calibration)
+// ------------------------------------------------------------------------
+function renderHoldingsTable(summary) {
+  const q = state.searchQuery.trim().toLowerCase();
+  const filtered = state.holdings.filter(h => {
+    if (h.shares <= 0 && !state.inlineCalibrate) return false;
+    if (state.filterChannel === '场内' && h.channel !== '场内') return false;
+    if (state.filterChannel === '场外' && h.channel !== '场外') return false;
+    if (state.filterChannel === 'dca' && !getDcaForHolding(h.id)) return false;
+    if (q && ![h.name, h.code, h.underlying, h.account].some(value => String(value || '').toLowerCase().includes(q))) return false;
+    return true;
+  });
+
+  document.getElementById('holdings-count-pill').textContent = `${filtered.length} 项`;
+  const tbody = document.getElementById('holdings-tbody');
+
+  if (!filtered.length) {
+    const message = state.holdings.some(h => h.shares > 0) ? '没有匹配的持仓记录' : '暂无持仓。可记一笔、录入持仓快照或导入账本。';
+    tbody.innerHTML = `<tr><td colspan="6" class="py-10 text-center text-muted text-xs">${message}</td></tr>`;
+    return;
+  }
+
+  if (!state.mergeUnderlying) {
+    tbody.innerHTML = filtered.map(h => renderLeafRow(h, summary.totalValue, false)).join('');
+    return;
+  }
+
+  // Group by underlying
+  const groups = new Map();
+  filtered.forEach(h => {
+    const key = state.valuations[h.id]?.underlyingId || h.underlyingId || h.underlying || h.id;
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(h);
+  });
+
+  let html = '';
+  groups.forEach((items, underlying) => {
+    if (items.length === 1) {
+      html += renderLeafRow(items[0], summary.totalValue, false);
+    } else {
+      const isExpanded = state.expandedGroups.has(underlying);
+      const underlyingName = state.valuations[items[0].id]?.underlying || items[0].underlying || items[0].name;
+      let gVal = 0, gCost = 0, gDaily = 0;
+      items.forEach(h => {
+        const m = getHoldingMetrics(h);
+        gVal += m.value;
+        gCost += m.cost;
+        gDaily += m.dailyPnl;
+      });
+      const gTotalPnl = gVal - gCost;
+      const gTotalPct = gCost > 0 ? (gTotalPnl / gCost) * 100 : 0;
+      const gDailyPct = (gVal - gDaily) > 0 ? (gDaily / (gVal - gDaily)) * 100 : NaN;
+      const gWeight = summary.totalValue > 0 ? (gVal / summary.totalValue) * 100 : NaN;
+
+      html += `
+        <tr onclick="toggleGroupExpand(${eventArg(underlying)})" class="cursor-pointer subtle-bg/60 hover:bg-[var(--bg-subtle)] transition-colors">
+          <td class="py-3 pl-4 pr-2">
+            <div class="flex items-center gap-2">
+              <span class="w-4 h-4 rounded flex items-center justify-center border border-hair text-[10px] text-muted transition-transform ${isExpanded ? 'rotate-90' : ''}">▸</span>
+              <div>
+                <div class="flex items-center gap-2">
+                  <span class="font-semibold text-main">${escapeHtml(underlyingName)}</span>
+                  <span class="text-[10px] px-1.5 py-0.5 rounded bg-accent-soft font-medium">穿透合并 · ${items.length} 腿</span>
+                </div>
+                <div class="text-[11px] text-faint mt-0.5">${escapeHtml(items[0].assetClass)} · 底层标的合计</div>
+              </div>
+            </div>
+          </td>
+          <td class="py-3 px-2 text-right">
+            <div class="mono font-semibold">${fmtMoney(gVal)}</div>
+            <div class="mono text-[11px] text-faint">${fmtPct(gWeight, false)}</div>
+          </td>
+          <td class="py-3 px-2 text-right text-faint mono">—</td>
+          <td class="py-3 px-2 text-right">
+            <div class="mono font-medium ${signClass(gDaily)}">${fmtMoney(gDaily, true)}</div>
+            <div class="mono text-[11px] ${signClass(gDailyPct)}">${fmtPct(gDailyPct)}</div>
+          </td>
+          <td class="py-3 px-2 text-right">
+            <div class="mono font-medium ${signClass(gTotalPnl)}">${fmtMoney(gTotalPnl, true)}</div>
+            <div class="mono text-[11px] ${signClass(gTotalPct)}">${fmtPct(gTotalPct)}</div>
+          </td>
+          <td class="py-3 pl-2 pr-4 text-right text-[11px] text-faint">${isExpanded ? '收起' : '展开'}</td>
+        </tr>
+      `;
+
+      if (isExpanded) {
+        items.forEach(h => {
+          html += renderLeafRow(h, summary.totalValue, true);
+        });
+      }
+    }
+  });
+
+  tbody.innerHTML = html;
+}
+
+function renderLeafRow(h, totalValue, isChild) {
+  const m = getHoldingMetrics(h);
+  const weight = totalValue > 0 ? (m.value / totalValue) * 100 : NaN;
+  const dca = getDcaForHolding(h.id);
+  const channelBadge = h.channel === '场内'
+    ? 'bg-slate-900/10 text-slate-800 dark:bg-slate-200/15 dark:text-slate-200'
+    : 'bg-blue-600/10 text-blue-700 dark:bg-blue-400/15 dark:text-blue-300';
+  const freshColor = ['realtime', 'confirmed'].includes(m.quote?.freshness)
+    ? 'text-emerald-600 dark:text-emerald-400'
+    : m.quote?.freshness === 'estimated'
+      ? 'text-amber-600 dark:text-amber-400'
+      : 'text-faint';
+
+  const sharesCell = state.inlineCalibrate && !state.privacy
+    ? `
+      <div onclick="event.stopPropagation()" class="flex flex-col items-end gap-1">
+        <input type="number" step="any" value="${h.shares}" onchange="inlineUpdateHolding(${eventArg(h.id)}, 'shares', this.value)"
+          class="field-input mono text-right text-[11px] w-24 px-1.5 py-0.5 rounded" title="修改持有份额" />
+        <input type="number" step="0.0001" value="${h.avgCost.toFixed(4)}" onchange="inlineUpdateHolding(${eventArg(h.id)}, 'avgCost', this.value)"
+          class="field-input mono text-right text-[11px] w-24 px-1.5 py-0.5 rounded text-muted" title="修改持仓成本价" />
+      </div>
+    `
+    : `
+      <div class="mono text-main">${fmtShares(h.shares)}</div>
+      <div class="mono text-[11px] text-faint">成本 ${state.privacy ? '••••' : h.avgCost.toFixed(4)}</div>
+    `;
+
+  return `
+    <tr onclick="openHoldingDrawer(${eventArg(h.id)}, 'overview')" class="row-hover cursor-pointer transition-colors group">
+      <td class="py-3 ${isChild ? 'pl-10' : 'pl-4'} pr-2">
+        <div class="flex flex-col gap-1">
+          <div class="flex items-center flex-wrap gap-1.5">
+            <span class="font-medium text-main">${escapeHtml(h.name)}</span>
+            <span class="text-[10px] px-1.5 py-0.2 rounded font-medium ${channelBadge}">${escapeHtml(h.channel)}</span>
+            ${dca ? `
+              <button onclick="event.stopPropagation(); openHoldingDrawer(${eventArg(h.id)}, 'dca')"
+                class="text-[10px] px-1.5 py-0.2 rounded bg-accent-soft font-medium hover:underline" title="点击调整此标的定投">
+                定投 · ${escapeHtml(dca.freq)}${escapeHtml(dca.dayLabel)} ${fmtMoneyInt(dca.amount)}
+              </button>` : ''}
+          </div>
+          <div class="flex items-center gap-2 text-[11px]">
+            <span class="mono text-faint">${escapeHtml(h.code)}${accountSuffix(h)}</span>
+            <span class="mono ${freshColor}">${quoteLabel(m.quote)}</span>
+            <span class="text-faint hidden sm:inline">估值 <span class="mono">${priceLabel(m.price)}</span></span>
+          </div>
+        </div>
+      </td>
+      <td class="py-3 px-2 text-right">
+        <div class="mono font-medium">${fmtMoney(m.value)}</div>
+          <div class="mono text-[11px] text-faint">${fmtPct(weight, false)}</div>
+      </td>
+      <td class="py-3 px-2 text-right">${sharesCell}</td>
+      <td class="py-3 px-2 text-right">
+        <div class="mono font-medium ${signClass(m.dailyPnl)}">${fmtMoney(m.dailyPnl, true)}</div>
+        <div class="mono text-[11px] ${signClass(m.dailyPct)}">${fmtPct(m.dailyPct)}</div>
+      </td>
+      <td class="py-3 px-2 text-right">
+        <div class="mono font-medium ${signClass(m.totalPnl)}">${fmtMoney(m.totalPnl, true)}</div>
+        <div class="mono text-[11px] ${signClass(m.totalPct)}">${fmtPct(m.totalPct)}</div>
+      </td>
+      <td class="py-3 pl-2 pr-4 text-right">
+        <button onclick="event.stopPropagation(); openHoldingDrawer(${eventArg(h.id)}, 'ledger')"
+          class="opacity-70 group-hover:opacity-100 text-[11px] px-2 py-1 rounded border border-hair hover:bg-[var(--bg-subtle)] text-muted hover:text-main transition-all">
+          记一笔
+        </button>
+      </td>
+    </tr>
+  `;
+}
+
+// ------------------------------------------------------------------------
+// 7. RIGHT COLUMN: REBALANCE CARD & UPCOMING DCA FEED
+// ------------------------------------------------------------------------
+function renderRebalanceCard(summary) {
+  const container = document.getElementById('rebalance-container');
+  const btn = document.getElementById('btn-edit-targets');
+  btn.textContent = state.editingTargets ? '取消' : '调整目标比例';
+
+  const classes = [...new Set([...Object.keys(state.targetWeights), ...state.holdings.map(h => h.assetClass)])];
+  btn.disabled = !classes.length;
+  if (!classes.length) {
+    container.innerHTML = '<p class="text-xs text-muted">录入持仓后可设置目标比例。</p>';
+    return;
+  }
+  const completeAllocation = summary.covered === summary.holdings && summary.holdings > 0;
+  const hasTargets = Object.keys(state.targetWeights).length > 0;
+
+  if (state.editingTargets) {
+    const sum = Object.values(state.tempTargets).reduce((a, b) => a + Number(b || 0), 0);
+    const valid = validTargets(state.tempTargets, sum);
+    container.innerHTML = `
+      <div class="space-y-2.5">
+        ${classes.map(c => `
+          <div class="flex items-center justify-between text-xs">
+            <span class="text-muted">${escapeHtml(c)}</span>
+            <div class="flex items-center gap-1.5">
+              <input type="number" min="0" max="100" step="0.01" value="${state.tempTargets[c] ?? 0}"
+                oninput="updateTempTarget(${eventArg(c)}, this.value)"
+                class="field-input mono w-16 text-right px-2 py-1 rounded text-xs" />
+              <span class="mono text-faint">%</span>
+            </div>
+          </div>
+        `).join('')}
+        <div class="pt-2.5 border-t border-hair flex items-center justify-between text-xs">
+          <span class="text-muted">合计权重</span>
+          <span id="target-sum" class="mono font-semibold ${valid ? 'text-emerald-600 dark:text-emerald-400' : 'text-up'}">${sum}% ${valid ? '✓' : '(需等于 100%)'}</span>
+        </div>
+        <button id="target-save" onclick="saveTargetWeights()" ${valid ? '' : 'disabled'}
+          class="w-full py-1.5 rounded-lg text-xs font-medium btn-ink disabled:opacity-40">
+          保存目标配置
+        </button>
+      </div>
+    `;
+    return;
+  }
+
+  container.innerHTML = classes.map(c => {
+    const val = summary.byClass[c] || 0;
+    const actualPct = summary.totalValue > 0 ? (val / summary.totalValue) * 100 : 0;
+    const targetPct = Object.hasOwn(state.targetWeights, c) ? state.targetWeights[c] : 0;
+    const drift = actualPct - targetPct;
+    const diffRmb = (targetPct / 100) * summary.totalValue - val;
+    const needsAction = hasTargets && completeAllocation && Math.abs(drift) > 2.5;
+    const maxBar = Math.max(40, targetPct + 12, actualPct + 5);
+    const actualW = completeAllocation ? Math.min(100, (actualPct / maxBar) * 100) : 0;
+    const targetPos = Math.min(98, (targetPct / maxBar) * 100);
+
+    return `
+      <div class="space-y-1.5">
+        <div class="flex items-center justify-between text-xs">
+          <span class="font-medium">${escapeHtml(c)}</span>
+          <div class="mono text-[11px] flex items-center gap-2">
+            <span class="text-main font-medium">${completeAllocation ? fmtPct(actualPct, false) : '—'}</span>
+            <span class="text-faint">/ 目标 ${hasTargets ? fmtPct(targetPct, false) : '—'}</span>
+          </div>
+        </div>
+        <div class="relative h-2 rounded-full overflow-visible" style="background: var(--bar-track);">
+          <div class="h-full rounded-full transition-all" style="width:${actualW}%; background: ${needsAction ? 'var(--accent)' : 'var(--bar-fill)'};"></div>
+          <div class="absolute -top-1 h-4 w-0.5 bg-slate-900 dark:bg-white rounded-full" style="left:${targetPos}%" title="目标 ${targetPct}%"></div>
+        </div>
+        <div class="flex items-center justify-between text-[11px]">
+          <span class="mono ${needsAction ? 'text-accent font-medium' : 'text-faint'}">
+            偏离 ${hasTargets && completeAllocation ? fmtPct(drift) : '—'}
+          </span>
+          ${needsAction
+            ? `<span class="mono px-1.5 py-0.2 rounded bg-accent-soft font-medium">${diffRmb > 0 ? '建议补仓 ' + fmtMoneyInt(diffRmb) : '建议减仓 ' + fmtMoneyInt(diffRmb)}</span>`
+            : `<span class="text-faint">${!hasTargets ? '待设置目标' : completeAllocation ? '均衡区间' : '估值覆盖不足'}</span>`
+          }
+        </div>
+      </div>
+    `;
+  }).join('');
+}
+
+function renderUpcomingDcaFeed() {
+  const feed = document.getElementById('upcoming-dca-feed');
+  const activePlans = state.dcaPlans
+    .filter(p => p.active)
+    .sort((a, b) => a.nextDate.localeCompare(b.nextDate));
+
+  if (!activePlans.length) {
+    feed.innerHTML = `<div class="text-xs text-faint py-4 text-center">暂无启用的定投计划</div>`;
+    return;
+  }
+
+  feed.innerHTML = activePlans.map(p => {
+    const h = state.holdings.find(x => x.id === p.holdingId);
+    if (!h) return '';
+    return `
+      <div class="p-2.5 rounded-lg border border-hair subtle-bg/50 flex items-center justify-between gap-2 ${p.skipped ? 'opacity-55' : ''}">
+        <div class="min-w-0">
+          <div class="flex items-center gap-1.5">
+            <span class="text-xs font-medium truncate ${p.skipped ? 'line-through' : ''}">${escapeHtml(h.name)}</span>
+          </div>
+          <div class="mono text-[11px] text-faint mt-0.5">${escapeHtml(p.nextDate)} · ${escapeHtml(p.freq)}${escapeHtml(p.dayLabel)}</div>
+        </div>
+        <div class="flex items-center gap-2 shrink-0">
+          <span class="mono text-xs font-semibold">${fmtMoneyInt(p.amount)}</span>
+          <button onclick="toggleSkipDca(${eventArg(p.id)})" class="text-[11px] px-2 py-1 rounded border border-hair btn-outline">
+            ${p.skipped ? '已跳过' : '跳过本期'}
+          </button>
+        </div>
+      </div>
+    `;
+  }).join('');
+}
+
+// ------------------------------------------------------------------------
+// 8. DRAWER 1: 持仓详情与快捷配置抽屉 (概览 / 定投设置 / 账本与校准)
+// ------------------------------------------------------------------------
+function openHoldingDrawer(holdingId, tab = 'overview') {
+  state.selectedHoldingId = holdingId;
+  state.holdingDrawerTab = tab;
+  openDrawer('holding');
+  renderHoldingDrawer();
+}
+
+function renderHoldingDrawer() {
+  const h = state.holdings.find(x => x.id === state.selectedHoldingId);
+  if (!h) return;
+  const m = getHoldingMetrics(h);
+  const dca = state.dcaPlans.find(p => p.holdingId === h.id);
+  const txs = state.transactions.filter(t => t.holdingId === h.id);
+
+  let tabBody = '';
+
+  if (state.holdingDrawerTab === 'overview') {
+    if (!state.demo) {
+      tabBody = renderValuationDetail(h, m);
+    } else if (h.channel === '场内') {
+      const meta = h.etfMeta || { premium: '+0.05%', turnover: '12.4亿', spread: '0.001' };
+      tabBody = `
+        <div class="space-y-4">
+          <div class="grid grid-cols-3 gap-2.5">
+            <div class="p-3 rounded-lg subtle-bg">
+              <div class="text-[11px] text-faint">实时折溢价</div>
+              <div class="mono text-sm font-semibold mt-1">${escapeHtml(meta.premium)}</div>
+            </div>
+            <div class="p-3 rounded-lg subtle-bg">
+              <div class="text-[11px] text-faint">日均成交额</div>
+              <div class="mono text-sm font-semibold mt-1">${escapeHtml(meta.turnover)}</div>
+            </div>
+            <div class="p-3 rounded-lg subtle-bg">
+              <div class="text-[11px] text-faint">盘口价差</div>
+              <div class="mono text-sm font-semibold mt-1">${escapeHtml(meta.spread)}</div>
+            </div>
+          </div>
+          <div class="p-3.5 rounded-lg border border-hair text-xs space-y-2">
+            <div class="font-medium">场内 ETF 交易提示</div>
+            <p class="text-muted leading-relaxed">该标的在二级市场实时撮合交易，支持 T+0/T+1 盘中波段或再平衡调仓。若溢价率超过 +0.50%，建议优先考虑同底层场外联接基金申购。</p>
+          </div>
+        </div>
+      `;
+    } else {
+      const meta = h.otcMeta || { holdDays: 14, freeDays: 7, confirmRule: 'T+1 确认份额', feeRate: '0申购费' };
+      const pct = Math.min(100, Math.round((meta.holdDays / meta.freeDays) * 100));
+      const isFree = meta.holdDays >= meta.freeDays;
+      tabBody = `
+        <div class="space-y-4">
+          <div class="p-3.5 rounded-lg border border-hair space-y-2.5">
+            <div class="flex items-center justify-between text-xs">
+              <span class="font-medium">免赎回费持有进度</span>
+              <span class="mono text-[11px] ${isFree ? 'text-emerald-600 dark:text-emerald-400 font-semibold' : 'text-amber-600'}">
+                ${isFree ? '已满足免赎回费 ✓' : `还差 ${meta.freeDays - meta.holdDays} 天`}
+              </span>
+            </div>
+            <div class="h-2 rounded-full overflow-hidden" style="background: var(--bar-track);">
+              <div class="h-full rounded-full ${isFree ? 'bg-emerald-500' : 'bg-amber-500'}" style="width:${pct}%"></div>
+            </div>
+            <div class="flex justify-between text-[11px] text-faint mono">
+              <span>已持有 ${meta.holdDays} 天</span>
+              <span>免赎回门槛 ${meta.freeDays} 天</span>
+            </div>
+          </div>
+          <div class="p-3.5 rounded-lg subtle-bg text-xs space-y-2">
+            <div class="flex justify-between"><span class="text-muted">确认规则</span><span class="mono font-medium">${escapeHtml(meta.confirmRule)}</span></div>
+            <div class="flex justify-between"><span class="text-muted">费率结构</span><span class="text-main">${escapeHtml(meta.feeRate)}</span></div>
+          </div>
+        </div>
+      `;
+    }
+  } else if (state.holdingDrawerTab === 'dca') {
+    const active = dca ? dca.active : false;
+    const freq = dca ? dca.freq : '每周';
+    const dayLabel = dca ? dca.dayLabel : '周四';
+    const amount = dca ? dca.amount : 500;
+    const strategy = dca ? dca.strategy : '普通定额';
+    tabBody = `
+      <form onsubmit="saveHoldingDca(event, ${eventArg(h.id)})" class="space-y-4 text-xs">
+        <div class="flex items-center justify-between p-3 rounded-lg subtle-bg">
+          <div>
+            <div class="font-medium">启用该标的定投计划</div>
+            <div class="text-[11px] text-faint mt-0.5">开启后将同步计入本月定投进度与扣款预告</div>
+          </div>
+          <input id="hdca-active" type="checkbox" ${active ? 'checked' : ''} class="w-4 h-4 accent-[var(--accent)]" />
+        </div>
+        <div class="grid grid-cols-2 gap-3">
+          <div>
+            <label class="block text-muted mb-1">扣款频率</label>
+            <select id="hdca-freq" class="field-input w-full rounded-lg px-3 py-2">
+              <option value="每周" ${freq === '每周' ? 'selected' : ''}>每周</option>
+              <option value="每两周" ${freq === '每两周' ? 'selected' : ''}>每两周</option>
+              <option value="每月" ${freq === '每月' ? 'selected' : ''}>每月</option>
+            </select>
+          </div>
+          <div>
+            <label class="block text-muted mb-1">扣款日</label>
+            <input id="hdca-day" type="text" value="${escapeHtml(dayLabel)}" class="field-input w-full rounded-lg px-3 py-2" placeholder="如 周四 / 1日" />
+          </div>
+        </div>
+        <div class="grid grid-cols-2 gap-3">
+          <div>
+            <label class="block text-muted mb-1">单期基准金额 (CNY)</label>
+            <input id="hdca-amount" type="number" min="10" step="10" value="${amount}" class="field-input mono w-full rounded-lg px-3 py-2" />
+          </div>
+          <div>
+            <label class="block text-muted mb-1">智能调额策略</label>
+            <select id="hdca-strategy" class="field-input w-full rounded-lg px-3 py-2">
+              <option value="普通定额" ${strategy === '普通定额' ? 'selected' : ''}>普通定额</option>
+              <option value="低估加码 +30%" ${strategy === '低估加码 +30%' ? 'selected' : ''}>低估加码 +30%</option>
+              <option value="均线偏离调额" ${strategy === '均线偏离调额' ? 'selected' : ''}>均线偏离调额</option>
+            </select>
+          </div>
+        </div>
+        ${state.demo ? '' : `<label class="block text-muted">计划起始日期和时间（选填）
+          <input id="hdca-next" type="datetime-local" class="field-input w-full rounded-lg px-3 py-2" value="${escapeHtml((dca?.anchorDate || dca?.nextDate || '').replace(' ', 'T'))}">
+        </label>`}
+        <button type="submit" class="w-full py-2 rounded-lg font-medium btn-ink">保存定投设置</button>
+      </form>
+    `;
+  } else {
+    tabBody = `
+      <div class="space-y-5 text-xs">
+        <!-- Quick Transaction for this holding -->
+        <form onsubmit="quickAddHoldingTx(event, ${eventArg(h.id)})" class="p-3.5 rounded-lg border border-hair space-y-3">
+          <div class="font-semibold">快捷记一笔 (${escapeHtml(h.name)})</div>
+          <div class="grid grid-cols-3 gap-2">
+            <select id="qtx-action" class="field-input rounded-lg px-2 py-1.5">
+              <option value="买入">买入</option>
+              <option value="卖出">卖出</option>
+              <option value="分红再投">分红再投</option>
+            </select>
+            <input id="qtx-shares" type="number" step="any" required placeholder="份额" class="field-input mono rounded-lg px-2 py-1.5" />
+            <input id="qtx-price" type="number" step="0.0001" required value="${priceLabel(m.price, true)}" placeholder="成交价" class="field-input mono rounded-lg px-2 py-1.5" />
+          </div>
+          <button type="submit" class="w-full py-1.5 rounded-lg font-medium btn-ink">确认入账并重算成本</button>
+        </form>
+
+        <!-- Direct Calibration -->
+        <form onsubmit="calibrateSingleHolding(event, ${eventArg(h.id)})" class="p-3.5 rounded-lg subtle-bg space-y-3">
+          <div class="font-semibold">直接盘点校准 (覆盖快照)</div>
+          <div class="grid grid-cols-2 gap-2.5">
+            <div>
+              <label class="block text-faint mb-1">最新持有份额</label>
+              <input id="cal-shares" type="number" step="any" value="${h.shares}" class="field-input mono w-full rounded-lg px-2.5 py-1.5" />
+            </div>
+            <div>
+              <label class="block text-faint mb-1">最新持仓成本价</label>
+              <input id="cal-cost" type="number" step="0.0001" value="${h.avgCost.toFixed(4)}" class="field-input mono w-full rounded-lg px-2.5 py-1.5" />
+            </div>
+          </div>
+          <button type="submit" class="w-full py-1.5 rounded-lg font-medium btn-outline">应用校准快照</button>
+        </form>
+
+        <!-- Recent History -->
+        <div>
+          <div class="font-semibold mb-2">近期流水 (${txs.length})</div>
+          <div class="space-y-1.5">
+            ${txs.length ? txs.map(t => `
+              <div class="flex items-center justify-between p-2 rounded border border-hair">
+                <div>
+                  <span class="font-medium">${escapeHtml(t.action)}</span>
+                  <span class="mono text-faint ml-2">${escapeHtml(t.date)}</span>
+                </div>
+                <div class="mono text-right">
+                  <span>${fmtShares(t.shares)} 份</span>
+                  <span class="text-faint ml-1">@${t.price.toFixed(4)}</span>
+                </div>
+              </div>
+            `).join('') : '<div class="text-faint py-2">暂无该标的交易记录</div>'}
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
+  document.getElementById('drawer-holding-content').innerHTML = `
+    <div class="p-4 border-b border-hair flex items-start justify-between gap-3">
+      <div>
+        <div class="flex items-center gap-2">
+          <h3 class="text-base font-semibold">${escapeHtml(h.name)}</h3>
+            <span class="mono text-xs text-faint">${escapeHtml(h.code)}${accountSuffix(h)}</span>
+        </div>
+        <div class="flex items-center gap-2 mt-1 text-xs">
+          <span class="px-1.5 py-0.2 rounded subtle-bg text-muted">${escapeHtml(h.channel)}</span>
+          <span class="text-faint">${escapeHtml(h.assetClass)}</span>
+            <span class="mono font-medium">${priceLabel(m.price)}</span>
+          <span class="mono ${signClass(m.dailyPct)}">${fmtPct(m.dailyPct)}</span>
+        </div>
+      </div>
+      <button onclick="closeAllDrawers()" class="btn-outline p-1.5 rounded-lg text-xs">✕</button>
+    </div>
+
+    <div class="px-4 pt-3">
+      <div class="seg-wrap rounded-lg p-0.5 grid grid-cols-3 text-xs">
+        <button onclick="switchHoldingTab('overview')" class="py-1.5 rounded-md font-medium ${state.holdingDrawerTab === 'overview' ? 'seg-active' : 'text-muted'}">概览</button>
+        <button onclick="switchHoldingTab('dca')" class="py-1.5 rounded-md font-medium ${state.holdingDrawerTab === 'dca' ? 'seg-active' : 'text-muted'}">定投设置</button>
+        <button onclick="switchHoldingTab('ledger')" class="py-1.5 rounded-md font-medium ${state.holdingDrawerTab === 'ledger' ? 'seg-active' : 'text-muted'}">账本与校准</button>
+      </div>
+    </div>
+
+    <div class="p-4 flex-1 overflow-y-auto">${tabBody}</div>
+  `;
+}
+
+// ------------------------------------------------------------------------
+// 9. DRAWER 2: 全局定投调度抽屉
+// ------------------------------------------------------------------------
+function openDcaDrawer() {
+  openDrawer('dca');
+  renderDcaDrawer();
+}
+
+function renderDcaDrawer() {
+  const monthlyTotal = getMonthlyDcaCommitment();
+  const activeCount = state.dcaPlans.filter(p => p.active).length;
+
+  // Inflow breakdown by asset class
+  const byClass = Object.create(null);
+  state.dcaPlans.filter(p => p.active).forEach(p => {
+    const h = state.holdings.find(x => x.id === p.holdingId);
+    if (!h) return;
+    const mult = p.freq === '每周' ? 4 : (p.freq === '每两周' || p.dayLabel.includes('/') ? 2 : 1);
+    byClass[h.assetClass] = (byClass[h.assetClass] || 0) + p.amount * mult;
+  });
+  const colors = ['#1D4ED8', '#059669', '#D97706', '#7C3AED', '#4B5563'];
+
+  document.getElementById('drawer-dca-content').innerHTML = `
+    <div class="p-4 border-b border-hair flex items-center justify-between">
+      <div>
+        <h3 class="text-base font-semibold">全局定投调度</h3>
+        <p class="text-xs text-faint mt-0.5">统一管理场内外定投计划与月度现金流分配</p>
+      </div>
+      <button onclick="closeAllDrawers()" class="btn-outline p-1.5 rounded-lg text-xs">✕</button>
+    </div>
+
+    <div class="p-4 flex-1 overflow-y-auto space-y-4">
+      <!-- Summary Header -->
+      <div class="p-3.5 rounded-xl subtle-bg space-y-2.5">
+        <div class="flex items-baseline justify-between">
+          <span class="text-xs text-muted">预估月度定投总额</span>
+          <span class="mono text-lg font-semibold">${fmtMoneyInt(monthlyTotal)} <span class="text-xs font-normal text-faint">/ 月 · ${activeCount} 个运行中</span></span>
+        </div>
+        <div class="h-2 w-full rounded-full overflow-hidden flex" style="background: var(--bar-track);">
+          ${Object.entries(byClass).map(([cls, amt], i) => `
+            <div style="width:${monthlyTotal > 0 ? (amt / monthlyTotal) * 100 : 0}%; background:${colors[i % colors.length]}" title="${escapeHtml(cls)}: ${fmtMoneyInt(amt)}"></div>
+          `).join('')}
+        </div>
+        <div class="flex flex-wrap gap-x-3 gap-y-1 text-[11px] text-muted">
+          ${Object.entries(byClass).map(([cls, amt], i) => `
+            <span class="flex items-center gap-1">
+              <span class="w-2 h-2 rounded-full" style="background:${colors[i % colors.length]}"></span>
+              ${escapeHtml(cls)} <span class="mono">${monthlyTotal > 0 ? Math.round((amt / monthlyTotal) * 100) : 0}%</span>
+            </span>
+          `).join('')}
+        </div>
+      </div>
+
+      <!-- New DCA Collapsible Trigger -->
+      <div class="flex items-center justify-between">
+        <span class="text-xs font-semibold">全部计划 (${state.dcaPlans.length})</span>
+        <button onclick="toggleNewDcaForm()" class="btn-ink px-2.5 py-1 rounded-lg text-xs font-medium">
+          ${state.showNewDcaForm ? '收起表单' : '+ 新建定投计划'}
+        </button>
+      </div>
+
+      ${state.showNewDcaForm ? `
+        <form onsubmit="createDcaPlan(event)" class="p-3.5 rounded-xl border border-hair space-y-3 text-xs">
+          <div>
+            <label class="block text-muted mb-1">选择持仓标的</label>
+            <select id="ndca-holding" class="field-input w-full rounded-lg px-2.5 py-2">
+              ${state.holdings.map(h => `<option value="${escapeHtml(h.id)}">${escapeHtml(h.name)} (${escapeHtml(h.code)} · ${escapeHtml(h.channel)}${accountSuffix(h)})</option>`).join('')}
+            </select>
+          </div>
+          <div class="grid grid-cols-3 gap-2">
+            <div>
+              <label class="block text-muted mb-1">频率</label>
+              <select id="ndca-freq" class="field-input w-full rounded-lg px-2 py-1.5">
+                <option value="每周">每周</option>
+                <option value="每两周">每两周</option>
+                <option value="每月">每月</option>
+              </select>
+            </div>
+            <div>
+              <label class="block text-muted mb-1">扣款日</label>
+              <input id="ndca-day" type="text" value="周三" required class="field-input w-full rounded-lg px-2 py-1.5" />
+            </div>
+            <div>
+              <label class="block text-muted mb-1">金额 (CNY)</label>
+              <input id="ndca-amount" type="number" min="10" value="500" required class="field-input mono w-full rounded-lg px-2 py-1.5" />
+            </div>
+          </div>
+          <div>
+            <label class="block text-muted mb-1">策略模式</label>
+            <select id="ndca-strategy" class="field-input w-full rounded-lg px-2.5 py-1.5">
+              <option value="普通定额">普通定额</option>
+              <option value="低估加码 +30%">低估加码 +30%</option>
+            </select>
+          </div>
+          ${state.demo ? '' : `<label class="block text-muted">计划起始日期和时间（选填）
+            <input id="ndca-next" type="datetime-local" class="field-input w-full rounded-lg px-3 py-2">
+          </label>`}
+          <button type="submit" class="w-full py-2 rounded-lg font-medium btn-ink">创建并启用</button>
+        </form>
+      ` : ''}
+
+      <!-- Plans List -->
+      <div class="space-y-2.5">
+        ${state.dcaPlans.map(p => {
+          const h = state.holdings.find(x => x.id === p.holdingId);
+          if (!h) return '';
+          return `
+            <div class="p-3.5 rounded-xl border border-hair space-y-2.5 ${p.active ? '' : 'opacity-60'}">
+              <div class="flex items-start justify-between gap-2">
+                <div>
+                  <div class="flex items-center gap-1.5">
+                    <span class="text-xs font-semibold">${escapeHtml(h.name)}</span>
+                    <span class="mono text-[11px] text-faint">${escapeHtml(h.code)}</span>
+                  </div>
+                  <div class="flex items-center gap-2 mt-1 text-[11px] text-muted">
+                    <span class="mono font-medium text-main">${escapeHtml(p.freq)}${escapeHtml(p.dayLabel)} · ${fmtMoneyInt(p.amount)}</span>
+                    <span class="px-1.5 py-0.2 rounded bg-accent-soft text-[10px]">${escapeHtml(p.strategy)}</span>
+                  </div>
+                </div>
+                <button type="button" onclick="toggleDcaActive(${eventArg(p.id)})" data-on="${p.active}" class="switch-track relative inline-flex h-4 w-8 rounded-full p-0.5 shrink-0">
+                  <span class="switch-thumb inline-block h-3 w-3 rounded-full"></span>
+                </button>
+              </div>
+              <div class="flex items-center justify-between pt-2 border-t border-hair text-[11px]">
+                <span class="mono text-faint">下次扣款：${escapeHtml(p.nextDate)}</span>
+                <div class="flex items-center gap-2">
+                  <button onclick="openHoldingDrawer(${eventArg(h.id)}, 'dca')" class="text-accent hover:underline">编辑</button>
+                  <button onclick="deleteDcaPlan(${eventArg(p.id)})" class="text-faint hover:text-up">删除</button>
+                </div>
+              </div>
+            </div>
+          `;
+        }).join('')}
+      </div>
+    </div>
+  `;
+}
+
+// ------------------------------------------------------------------------
+// 10. DRAWER 3: 记一笔与账本校准抽屉
+// ------------------------------------------------------------------------
+function openLedgerDrawer(tab = 'tx') {
+  state.ledgerDrawerTab = tab;
+  openDrawer('ledger');
+  renderLedgerDrawer();
+}
+
+function renderLedgerDrawer() {
+  let body = '';
+  if (state.ledgerDrawerTab === 'tx') {
+    body = `
+      <form onsubmit="submitLedgerTx(event)" class="space-y-4 text-xs">
+        <div class="grid grid-cols-2 gap-3">
+          <div>
+            <label class="block text-muted mb-1">交易类型</label>
+            <select id="ltx-action" onchange="updateLedgerAction(this.value)" class="field-input w-full rounded-lg px-3 py-2">
+              <option value="买入">买入 / 申购</option>
+              <option value="卖出">卖出 / 赎回</option>
+              <option value="分红再投">分红再投</option>
+              ${state.demo ? '<option value="现金分红">现金分红</option>' : '<option value="snapshot">持仓快照</option>'}
+            </select>
+          </div>
+          <div>
+            <label id="ltx-date-label" class="block text-muted mb-1">交易日期</label>
+            <input id="ltx-date" type="date" value="${today()}" required class="field-input mono w-full rounded-lg px-3 py-2" />
+          </div>
+        </div>
+
+        <div>
+          <div class="flex items-center justify-between mb-1">
+            <label class="text-muted">标的</label>
+            <button type="button" onclick="toggleLedgerNewAsset()" ${state.holdings.length ? '' : 'hidden'} class="text-accent hover:underline">
+              ${state.ledgerAddNewAsset ? '选择已有标的' : '+ 新增标的'}
+            </button>
+          </div>
+          ${!state.ledgerAddNewAsset ? `
+            <select id="ltx-holding" class="field-input w-full rounded-lg px-3 py-2">
+              ${state.holdings.map(h => `<option value="${escapeHtml(h.id)}">${escapeHtml(h.name)} (${escapeHtml(h.code)} · ${escapeHtml(h.channel)}${accountSuffix(h)})</option>`).join('')}
+            </select>
+          ` : `
+            <div class="p-3 rounded-lg subtle-bg space-y-2.5">
+              <div class="grid grid-cols-2 gap-2">
+                <input id="new-code" type="text" required placeholder="6位代码 (如 510300)" class="field-input mono rounded-lg px-2.5 py-1.5" />
+                <input id="new-name" type="text" required placeholder="标的名称 (如 沪深300ETF)" class="field-input rounded-lg px-2.5 py-1.5" />
+              </div>
+              <div class="grid grid-cols-3 gap-2">
+                <select id="new-channel" onchange="document.getElementById('new-free-days')?.toggleAttribute('hidden', this.value !== '场外')" class="field-input rounded-lg px-2 py-1.5">
+                  <option value="场内">场内 ETF</option>
+                  <option value="场外">场外基金</option>
+                </select>
+                <input id="new-underlying" type="text" placeholder="底层资产名" class="field-input rounded-lg px-2 py-1.5" />
+                <input id="new-class" type="text" required list="asset-class-options" placeholder="资产类别" class="field-input rounded-lg px-2 py-1.5">
+                <datalist id="asset-class-options">
+                  ${[...new Set([...Object.keys(DEFAULT_TARGETS), ...Object.keys(state.targetWeights), ...state.holdings.map(h => h.assetClass)])].map(c => `<option value="${escapeHtml(c)}">`).join('')}
+                </datalist>
+              </div>
+              ${state.demo ? '' : `<div class="grid grid-cols-2 gap-2">
+                <input id="new-account" type="text" placeholder="账户别名（选填）" class="field-input w-full rounded-lg px-2 py-1.5">
+                <input id="new-free-days" type="number" min="0" step="1" placeholder="免赎回门槛天数（选填）" class="field-input w-full rounded-lg px-2 py-1.5" hidden>
+              </div>`}
+            </div>
+          `}
+        </div>
+
+        <div class="grid grid-cols-3 gap-2.5">
+          <div>
+            <label class="block text-muted mb-1">份额</label>
+            <input id="ltx-shares" type="number" step="any" required placeholder="1000" class="field-input mono w-full rounded-lg px-2.5 py-2" />
+          </div>
+          <div>
+            <label id="ltx-price-label" class="block text-muted mb-1">成交价 / 净值</label>
+            <input id="ltx-price" type="number" step="0.0001" required placeholder="1.0000" class="field-input mono w-full rounded-lg px-2.5 py-2" />
+          </div>
+          <div>
+            <label class="block text-muted mb-1">手续费 (CNY)</label>
+            <input id="ltx-fee" type="number" step="0.01" value="0" class="field-input mono w-full rounded-lg px-2.5 py-2" />
+          </div>
+        </div>
+
+        <div>
+          <label class="block text-muted mb-1">备注 (可选)</label>
+          <input id="ltx-note" type="text" placeholder="如：盘中补仓 / 调仓止盈" class="field-input w-full rounded-lg px-3 py-2" />
+        </div>
+
+        ${state.demo ? '' : `<div class="space-y-2">
+          <label id="ltx-dca-label" class="block text-muted" ${state.dcaPlans.length ? '' : 'hidden'}>计入定投计划（选填）
+            <select id="ltx-dca" class="field-input w-full rounded-lg px-2 py-1.5">
+              <option value="">普通交易</option>
+              ${state.dcaPlans.map(p => {
+                const holding = state.holdings.find(h => h.id === p.holdingId);
+                return holding ? `<option value="${escapeHtml(p.id)}">${escapeHtml(holding.name)}${accountSuffix(holding)} · ${escapeHtml(p.dayLabel)}</option>` : '';
+              }).join('')}
+            </select>
+          </label>
+          <label id="ltx-fee-free-label" class="text-muted" hidden><input type="checkbox" id="ltx-fee-free"> 份额已满足免赎回要求</label>
+          <label id="ltx-lot-date-label" class="block text-muted" hidden>实际购入日期（选填）
+            <input id="ltx-lot-date" type="date" class="field-input w-full rounded-lg px-2 py-1.5">
+          </label>
+        </div>`}
+        <button id="ltx-submit" type="submit" class="w-full py-2.5 rounded-lg font-medium btn-ink">确认入账并更新持仓</button>
+      </form>
+    `;
+  } else {
+    const filteredTxs = state.transactions.filter(t => state.ledgerLogFilter === 'all' || t.action === state.ledgerLogFilter);
+    body = `
+      <div class="space-y-4 text-xs">
+        <div class="p-3 rounded-lg bg-accent-soft leading-relaxed">
+          <strong>盘点校准提示：</strong>若长期未逐笔记账，可直接在主表右上角开启「快速校准」行内修改份额与成本，或在持仓详情抽屉中覆盖最新快照。
+        </div>
+
+        <div class="flex items-center justify-between">
+          <div class="flex items-center gap-1">
+            ${['all', '买入', '卖出', '分红再投'].map(f => `
+              <button onclick="setLedgerLogFilter('${f}')" class="px-2 py-1 rounded ${state.ledgerLogFilter === f ? 'seg-active font-medium' : 'text-muted'}">
+                ${f === 'all' ? '全部' : f}
+              </button>
+            `).join('')}
+          </div>
+          <span class="mono text-faint">${filteredTxs.length} 条</span>
+        </div>
+
+        <div class="space-y-2">
+          ${filteredTxs.map(t => {
+            const h = state.holdings.find(x => x.id === t.holdingId);
+            return `
+              <div class="p-3 rounded-lg border border-hair flex items-center justify-between gap-2">
+                <div class="min-w-0">
+                  <div class="flex items-center gap-1.5">
+                    <span class="px-1.5 py-0.2 rounded subtle-bg font-medium text-[10px]">${escapeHtml(t.action)}</span>
+                    <span class="font-medium truncate">${h ? escapeHtml(h.name) : '已删除标的'}</span>
+                  </div>
+                  <div class="mono text-[11px] text-faint mt-1">${escapeHtml(t.date)} · ${fmtShares(t.shares)} 份 @ ${t.price.toFixed(4)}</div>
+                </div>
+                <div class="flex items-center gap-3 shrink-0">
+                  <div class="mono text-right font-medium">${fmtMoney(t.amount)}</div>
+                  <button onclick="deleteTransaction(${eventArg(t.id)})" class="text-faint hover:text-up text-[11px]">删除</button>
+                </div>
+              </div>
+            `;
+          }).join('')}
+        </div>
+      </div>
+    `;
+  }
+
+  document.getElementById('drawer-ledger-content').innerHTML = `
+    <div class="p-4 border-b border-hair flex items-center justify-between">
+      <div>
+        <h3 class="text-base font-semibold">手动账本与校准</h3>
+        <p class="text-xs text-faint mt-0.5">记账入库、新增标的或导出完整 JSON 供金融 Agent 对接</p>
+      </div>
+      <button onclick="closeAllDrawers()" class="btn-outline p-1.5 rounded-lg text-xs">✕</button>
+    </div>
+
+    <div class="px-4 pt-3">
+      <div class="seg-wrap rounded-lg p-0.5 grid grid-cols-2 text-xs">
+        <button onclick="switchLedgerTab('tx')" class="py-1.5 rounded-md font-medium ${state.ledgerDrawerTab === 'tx' ? 'seg-active' : 'text-muted'}">记一笔 / 新增持仓</button>
+        <button onclick="switchLedgerTab('log')" class="py-1.5 rounded-md font-medium ${state.ledgerDrawerTab === 'log' ? 'seg-active' : 'text-muted'}">盘点校准 & 流水</button>
+      </div>
+    </div>
+
+    <div class="p-4 flex-1 overflow-y-auto">${body}</div>
+
+    <div class="p-3.5 border-t border-hair subtle-bg/60 flex items-center justify-between gap-2 text-xs">
+      <button onclick="exportLedgerJson()" class="btn-outline px-3 py-1.5 rounded-lg font-medium">导出账本 JSON</button>
+      ${state.demo ? `<button onclick="resetDemoData()" class="text-muted hover:text-up px-2 py-1.5">重置示例数据</button>` :
+        `<button type="button" onclick="document.getElementById('portfolio-import').click()" class="btn-outline px-3 py-1.5 rounded-lg font-medium">导入账本 JSON</button>`}
+    </div>
+  `;
+}
+
+// ------------------------------------------------------------------------
+// 11. INTERACTION HANDLERS & MUTATIONS
+// ------------------------------------------------------------------------
+function setValuationBasis(basis) {
+  updatePreference('valuationBasis', basis);
+}
+
+function toggleTheme() {
+  updatePreference('theme', state.theme === 'light' ? 'dark' : 'light');
+}
+
+function toggleColorMode() {
+  updatePreference('colorMode', state.colorMode === 'cn' ? 'intl' : 'cn');
+}
+
+function togglePrivacy() {
+  updatePreference('privacy', !state.privacy);
+}
+
+function setFilterChannel(ch) {
+  state.filterChannel = ch;
+  document.querySelectorAll('#filter-pills button').forEach(btn => {
+    const active = btn.dataset.f === ch;
+    btn.className = `px-2.5 py-1 rounded-md font-medium ${active ? 'seg-active' : 'text-muted hover:text-main'}`;
+  });
+  renderAll();
+}
+
+function setSearchQuery(q) {
+  state.searchQuery = q;
+  renderAll();
+}
+
+function toggleMergeUnderlying() {
+  updatePreference('mergeUnderlying', !state.mergeUnderlying);
+}
+
+function toggleGroupExpand(underlying) {
+  if (state.expandedGroups.has(underlying)) state.expandedGroups.delete(underlying);
+  else state.expandedGroups.add(underlying);
+  renderAll();
+}
+
+function toggleInlineCalibrate() {
+  state.inlineCalibrate = !state.inlineCalibrate;
+  const btn = document.getElementById('btn-inline-calibrate');
+  const lbl = document.getElementById('lbl-inline-calibrate');
+  const banner = document.getElementById('calibrate-banner');
+  lbl.textContent = state.inlineCalibrate ? '退出校准' : '快速校准';
+  btn.classList.toggle('border-[var(--accent)]', state.inlineCalibrate);
+  btn.classList.toggle('text-accent', state.inlineCalibrate);
+  banner.classList.toggle('hidden', !state.inlineCalibrate);
+  renderAll();
+}
+
+function inlineUpdateHolding(id, field, val) {
+  const num = parseFloat(val);
+  if (isNaN(num) || num < 0) return;
+  const h = state.holdings.find(x => x.id === id);
+  if (!h) return;
+  if (!state.demo) {
+    persist('calibrations', { holdingId: id, date: today(), [field]: num, ...(field === 'shares' ? { avgCost: h.avgCost } : {}) }, '持仓校准已保存');
+    return;
+  }
+  h[field] = num;
+  renderAll();
+  showToast(`已校准 ${escapeHtml(h.name)} 的${field === 'shares' ? '持有份额' : '成本价'}`);
+}
+
+function toggleEditTargets() {
+  state.editingTargets = !state.editingTargets;
+  if (state.editingTargets) state.tempTargets = Object.assign(Object.create(null), state.targetWeights);
+  renderAll();
+}
+
+function validTargets(targets, sum) {
+  return Math.abs(sum - 100) < 1e-8 && Object.values(targets).every(weight => weight >= 0 && weight <= 100);
+}
+
+function updateTempTarget(cls, val) {
+  state.tempTargets[cls] = Number(val || 0);
+  const sum = Object.values(state.tempTargets).reduce((a, b) => a + b, 0);
+  const valid = validTargets(state.tempTargets, sum);
+  const label = document.getElementById('target-sum');
+  label.textContent = sum + (valid ? '% ✓' : '%（需等于 100%）');
+  label.classList.toggle('text-up', !valid);
+  label.classList.toggle('text-emerald-600', valid);
+  label.classList.toggle('dark:text-emerald-400', valid);
+  document.getElementById('target-save').disabled = !valid;
+}
+
+function saveTargetWeights() {
+  if (!state.demo) {
+    persist('targets', { targetWeights: state.tempTargets }, '目标配置比例已更新', () => { state.editingTargets = false; });
+    return;
+  }
+  state.targetWeights = { ...state.tempTargets };
+  state.editingTargets = false;
+  renderAll();
+  showToast('目标配置比例已更新');
+}
+
+function toggleSkipDca(id) {
+  const p = state.dcaPlans.find(x => x.id === id);
+  if (!p) return;
+  if (!state.demo) {
+    persist('dca', { id, skipped: !p.skipped, skipFor: p.nextDate }, p.skipped ? '已恢复本期提醒' : '已跳过本期提醒');
+    return;
+  }
+  p.skipped = !p.skipped;
+  renderAll();
+  showToast(p.skipped ? '已跳过本期扣款' : '已恢复本期扣款');
+}
+
+// Drawer Controls
+function openDrawer(type) {
+  closeAllDrawers(false);
+  state.activeDrawer = type;
+  document.getElementById('drawer-backdrop').classList.add('open');
+  document.getElementById(`drawer-${type}`).classList.add('open');
+}
+
+function closeAllDrawers(clearState = true) {
+  document.getElementById('drawer-backdrop').classList.remove('open');
+  ['holding', 'dca', 'ledger'].forEach(t => document.getElementById(`drawer-${t}`).classList.remove('open'));
+  if (clearState) state.activeDrawer = null;
+}
+
+document.addEventListener('keydown', e => {
+  if (e.key === 'Escape' && state.activeDrawer) closeAllDrawers();
+});
+
+function switchHoldingTab(tab) {
+  state.holdingDrawerTab = tab;
+  renderHoldingDrawer();
+}
+
+function saveHoldingDca(e, holdingId) {
+  e.preventDefault();
+  const active = document.getElementById('hdca-active').checked;
+  const freq = document.getElementById('hdca-freq').value;
+  const dayLabel = document.getElementById('hdca-day').value.trim() || '周四';
+  const amount = parseFloat(document.getElementById('hdca-amount').value) || 500;
+  const strategy = document.getElementById('hdca-strategy').value;
+
+  let existing = state.dcaPlans.find(p => p.holdingId === holdingId);
+  if (!state.demo) {
+    const nextDate = document.getElementById('hdca-next').value;
+    persist('dca', { id: existing?.id, holdingId, freq, dayLabel, amount, strategy, active, nextDate }, '定投计划已保存');
+    return;
+  }
+  if (existing) {
+    Object.assign(existing, { active, freq, dayLabel, amount, strategy });
+  } else {
+    state.dcaPlans.push({
+      id: 'dca-' + Date.now(),
+      holdingId, freq, dayLabel, amount, strategy, active, skipped: false, nextDate: '2026-12-04 15:00'
+    });
+  }
+  renderAll();
+  showToast('定投计划已同步更新');
+}
+
+function quickAddHoldingTx(e, holdingId) {
+  e.preventDefault();
+  const action = document.getElementById('qtx-action').value;
+  const shares = parseFloat(document.getElementById('qtx-shares').value);
+  const price = parseFloat(document.getElementById('qtx-price').value);
+  const payload = { holdingId, action, shares, price, fee: 0, date: today(), note: '快捷记账' };
+  if (!state.demo) {
+    persist('transactions', payload, '交易已入账并重算成本');
+    return;
+  }
+  applyTransaction(payload);
+  renderAll();
+  showToast('交易已入账并重算成本');
+}
+
+function calibrateSingleHolding(e, holdingId) {
+  e.preventDefault();
+  const h = state.holdings.find(x => x.id === holdingId);
+  if (!h) return;
+  if (!state.demo) {
+    const shares = Number(document.getElementById('cal-shares').value);
+    const avgCost = Number(document.getElementById('cal-cost').value);
+    persist('calibrations', { holdingId, date: today(), shares, avgCost }, '持仓校准已保存');
+    return;
+  }
+  h.shares = parseFloat(document.getElementById('cal-shares').value) || 0;
+  h.avgCost = parseFloat(document.getElementById('cal-cost').value) || 0;
+  renderAll();
+  showToast(`已完成 ${escapeHtml(h.name)} 持仓快照校准`);
+}
+
+function toggleNewDcaForm() {
+  state.showNewDcaForm = !state.showNewDcaForm;
+  renderDcaDrawer();
+}
+
+function createDcaPlan(e) {
+  e.preventDefault();
+  const holdingId = document.getElementById('ndca-holding').value;
+  const freq = document.getElementById('ndca-freq').value;
+  const dayLabel = document.getElementById('ndca-day').value.trim();
+  const amount = parseFloat(document.getElementById('ndca-amount').value) || 500;
+  const strategy = document.getElementById('ndca-strategy').value;
+
+  if (!state.demo) {
+    const nextDate = document.getElementById('ndca-next')?.value || '';
+    persist('dca', { holdingId, freq, dayLabel, amount, strategy, active: true, nextDate }, '已创建定投计划', () => { state.showNewDcaForm = false; });
+    return;
+  }
+  state.dcaPlans.push({
+    id: 'dca-' + Date.now(),
+    holdingId, freq, dayLabel, amount, strategy, active: true, skipped: false, nextDate: '2026-12-05 15:00'
+  });
+  state.showNewDcaForm = false;
+  renderAll();
+  showToast('已创建新的定投计划');
+}
+
+function toggleDcaActive(id) {
+  const p = state.dcaPlans.find(x => x.id === id);
+  if (!p) return;
+  if (!state.demo) {
+    persist('dca', { id, active: !p.active }, p.active ? '定投计划已暂停' : '定投计划已恢复');
+    return;
+  }
+  p.active = !p.active;
+  renderAll();
+  showToast(p.active ? '定投计划已恢复' : '定投计划已暂停');
+}
+
+function deleteDcaPlan(id) {
+  if (!state.demo) {
+    persist('dca', { id, action: 'delete' }, '定投计划已删除');
+    return;
+  }
+  state.dcaPlans = state.dcaPlans.filter(x => x.id !== id);
+  renderAll();
+  showToast('定投计划已删除');
+}
+
+function switchLedgerTab(tab) {
+  state.ledgerDrawerTab = tab;
+  renderLedgerDrawer();
+}
+
+function toggleLedgerNewAsset() {
+  state.ledgerAddNewAsset = !state.ledgerAddNewAsset;
+  renderLedgerDrawer();
+}
+
+function setLedgerLogFilter(f) {
+  state.ledgerLogFilter = f;
+  renderLedgerDrawer();
+}
+
+function updateLedgerAction(action) {
+  if (state.demo) return;
+  const snapshot = action === 'snapshot';
+  document.getElementById('ltx-date-label').textContent = snapshot ? '快照日期' : '交易日期';
+  document.getElementById('ltx-price-label').textContent = snapshot ? '平均成本' : '成交价 / 净值';
+  document.getElementById('ltx-submit').textContent = snapshot ? '保存持仓快照' : '确认入账并更新持仓';
+  document.getElementById('ltx-dca-label').hidden = action !== '买入' || !state.dcaPlans.length;
+  document.getElementById('ltx-fee-free-label').hidden = !snapshot;
+  document.getElementById('ltx-lot-date-label').hidden = !snapshot;
+}
+
+function submitLedgerTx(e) {
+  e.preventDefault();
+  const action = document.getElementById('ltx-action').value;
+  const date = document.getElementById('ltx-date').value;
+  const shares = parseFloat(document.getElementById('ltx-shares').value);
+  const price = parseFloat(document.getElementById('ltx-price').value);
+  const fee = parseFloat(document.getElementById('ltx-fee').value) || 0;
+  const note = document.getElementById('ltx-note').value.trim();
+
+  let holdingId;
+  if (!state.demo) {
+    const payload = { action, date, shares, price, fee, note };
+    if (state.ledgerAddNewAsset) {
+      payload.asset = {
+        code: document.getElementById('new-code').value.trim(),
+        name: document.getElementById('new-name').value.trim(),
+        channel: document.getElementById('new-channel').value,
+        underlying: document.getElementById('new-underlying').value.trim(),
+        assetClass: document.getElementById('new-class').value.trim(),
+        account: document.getElementById('new-account').value.trim()
+      };
+    } else {
+      payload.holdingId = document.getElementById('ltx-holding').value;
+    }
+    if (payload.asset?.channel === '场外') {
+      const days = document.getElementById('new-free-days').value;
+      if (days !== '') payload.asset.freeDays = Number(days);
+    }
+    if (action === 'snapshot') {
+      const { asset, holdingId } = payload;
+      const feeFree = document.getElementById('ltx-fee-free').checked;
+      const lotDate = document.getElementById('ltx-lot-date').value || undefined;
+      persist('calibrations', { asset, holdingId, date, shares, avgCost: price, feeFree, lotDate }, '持仓快照已保存', closeAllDrawers);
+      return;
+    }
+    const dcaPlanId = document.getElementById('ltx-dca').value;
+    if (action === '买入' && dcaPlanId) payload.dcaPlanId = dcaPlanId;
+    persist('transactions', payload, '交易已入账，持仓与成本已同步', () => { state.ledgerDrawerTab = 'log'; });
+    return;
+  }
+  if (state.ledgerAddNewAsset) {
+    const code = document.getElementById('new-code').value.trim();
+    const name = document.getElementById('new-name').value.trim();
+    const channel = document.getElementById('new-channel').value;
+    const underlying = document.getElementById('new-underlying').value.trim() || name;
+    const assetClass = document.getElementById('new-class').value;
+    holdingId = 'h-' + code + '-' + Date.now();
+    state.holdings.push({
+      id: holdingId, code, name, channel, assetClass, underlying,
+      freshness: channel === '场内' ? '● 实时' : '◐ 盘中估',
+      freshnessType: channel === '场内' ? 'live' : 'est',
+      shares: 0, avgCost: price,
+      priceIntraday: price, prevClose: price, navConfirmed: price, prevConfirmed: price
+    });
+    state.ledgerAddNewAsset = false;
+  } else {
+    holdingId = document.getElementById('ltx-holding').value;
+  }
+
+  applyTransaction({ holdingId, action, shares, price, fee, date, note });
+  state.ledgerDrawerTab = 'log';
+  renderAll();
+  showToast('交易已入账，持仓与成本已同步');
+}
+
+function applyTransaction({ holdingId, action, shares, price, fee, date, note }) {
+  const h = state.holdings.find(x => x.id === holdingId);
+  if (!h) return;
+  const amount = shares * price;
+  if (action === '买入' || action === '分红再投') {
+    const newTotalShares = h.shares + shares;
+    const newCost = newTotalShares > 0 ? (h.shares * h.avgCost + amount + fee) / newTotalShares : price;
+    h.shares = newTotalShares;
+    h.avgCost = newCost;
+  } else if (action === '卖出') {
+    h.shares = Math.max(0, h.shares - shares);
+  }
+  state.transactions.unshift({
+    id: 'tx-' + Date.now(), date, holdingId, action, shares, price, amount, fee, note
+  });
+}
+
+function deleteTransaction(id) {
+  if (!state.demo) {
+    if (confirm('删除这条流水并重新计算持仓？')) persist('transactions', { id, action: 'delete' }, '已移除该条流水记录');
+    return;
+  }
+  state.transactions = state.transactions.filter(t => t.id !== id);
+  renderAll();
+  showToast('已移除该条流水记录');
+}
+
+async function exportLedgerJson() {
+  try {
+    const payload = state.demo ? {
+    exportedAt: new Date().toISOString(),
+    valuationBasis: state.valuationBasis,
+    targetWeights: state.targetWeights,
+    holdings: state.holdings,
+    dcaPlans: state.dcaPlans,
+    transactions: state.transactions
+    } : await portfolioApi.call('/export');
+  const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = state.demo ? 'portfolio-cockpit-demo.json' : 'portfolio-cockpit-data.json';
+  a.click();
+  URL.revokeObjectURL(url);
+    showToast('已导出账本 JSON 文件');
+  } catch (error) {
+    showToast(error.message);
+  }
+}
+
+async function previewLedgerImport(input) {
+  const file = input.files[0];
+  input.value = '';
+  if (!file || state.demo || !state.ready) return;
+  const sequence = modeSequence;
+  try {
+    const data = JSON.parse(await file.text());
+    const result = await portfolioApi.call('/import', { data, confirm: false });
+    if (sequence !== modeSequence || state.demo) return;
+    const preview = result.preview || result;
+    pendingImport = { data, revision: preview.revision ?? result.revision };
+    document.getElementById('import-summary').textContent = `${preview.holdings.length} 项持仓 · ${preview.transactions.length} 条流水 · ${preview.dcaPlans.length} 个定投计划`;
+    document.getElementById('import-warnings').textContent = (preview.warnings || []).join(' · ');
+    document.getElementById('import-dialog').showModal();
+  } catch (error) {
+    showToast('导入预览失败 · ' + error.message);
+  }
+}
+
+async function commitLedgerImport() {
+  if (!pendingImport || state.demo) return;
+  const button = document.getElementById('commit-import');
+  button.disabled = true;
+  try {
+    await persist('import', { ...pendingImport, confirm: true }, '账本已导入', () => {
+      pendingImport = null;
+      document.getElementById('import-dialog').close();
+      closeAllDrawers();
+    });
+  } finally {
+    button.disabled = false;
+  }
+}
+
+function resetDemoData() {
+  if (!state.demo) return;
+  state.holdings = structuredClone(DEFAULT_HOLDINGS);
+  state.targetWeights = { ...DEFAULT_TARGETS };
+  state.dcaPlans = structuredClone(DEFAULT_DCA_PLANS);
+  state.transactions = structuredClone(DEFAULT_TRANSACTIONS);
+  renderAll();
+  showToast('示例数据已重置');
+}
+
+function showToast(msg) {
+  const el = document.createElement('div');
+  el.className = 'toast-item px-3.5 py-2 rounded-lg text-xs font-medium btn-ink shadow-lg';
+  el.setAttribute('role', 'status');
+  el.textContent = msg;
+  const container = document.getElementById('toast-container');
+  container.appendChild(el);
+  setTimeout(() => el.remove(), 2400);
+}
+
+// Boot
+renderAll();
+loadWorkspace();
+setInterval(() => {
+  if (!document.hidden && state.ready && !state.demo && !pendingWrite
+      && !state.inlineCalibrate && !state.editingTargets
+      && (!state.activeDrawer || (state.activeDrawer === 'holding' && state.holdingDrawerTab === 'overview'))) {
+    refreshValuations();
+  }
+}, 15_000);

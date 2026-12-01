@@ -1,0 +1,246 @@
+<!DOCTYPE html>
+<html data-portfolio lang="zh-CN" data-theme="light" data-color="cn">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>资产统一驾驶舱 · Portfolio Cockpit</title>
+  <link rel="stylesheet" href="/portfolio/cockpit.css">
+</head>
+<body class="min-h-screen flex flex-col">
+
+  <!-- ========================================================================
+       TOP STICKY COMMAND BAR (Single-Board, Zero Page Tabs)
+       ======================================================================== -->
+  <header class="sticky top-0 z-30 h-14 border-b border-hair backdrop-blur-md" style="background-color: color-mix(in srgb, var(--bg-card) 92%, transparent);">
+    <div class="max-w-[1440px] mx-auto px-4 sm:px-6 h-full flex items-center justify-between gap-3">
+      <!-- Left: Logo + Title + Valuation Basis -->
+      <div class="flex items-center gap-3 sm:gap-4 min-w-0">
+        <div class="flex items-center gap-2.5 shrink-0">
+          <div class="w-7 h-7 rounded-md flex items-center justify-center btn-ink">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4">
+              <rect x="3" y="3" width="7" height="7"></rect>
+              <rect x="14" y="3" width="7" height="7"></rect>
+              <rect x="14" y="14" width="7" height="7"></rect>
+              <rect x="3" y="14" width="7" height="7"></rect>
+            </svg>
+          </div>
+            <h1 class="font-semibold text-sm tracking-tight">持仓驾驶舱</h1>
+        </div>
+
+        <div class="h-4 w-px bg-[var(--border)] hidden sm:block"></div>
+
+        <!-- Valuation Basis Segmented Control -->
+        <div class="seg-wrap rounded-lg p-0.5 hidden sm:flex items-center text-xs">
+          <button id="val-intraday" onclick="setValuationBasis('intraday')" class="px-2.5 py-1 rounded-md font-medium transition-all seg-active">盘中估算口径</button>
+          <button id="val-confirmed" onclick="setValuationBasis('confirmed')" class="px-2.5 py-1 rounded-md font-medium transition-all text-muted hover:text-main">确认净值口径</button>
+        </div>
+      </div>
+
+      <!-- Right: Contextual Drawer Triggers & Utility Icons -->
+      <div class="flex items-center gap-2 shrink-0">
+        <!-- Global DCA Drawer Trigger -->
+        <button onclick="openDcaDrawer()" class="btn-outline px-2.5 sm:px-3 py-1.5 rounded-lg text-xs font-medium flex items-center gap-1.5 transition-colors">
+          <svg class="w-3.5 h-3.5 text-muted" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
+          <span>定投计划</span>
+          <span id="top-dca-badge" class="mono text-[11px] px-1.5 py-0.2 rounded bg-accent-soft font-semibold">0</span>
+        </button>
+
+        <!-- Primary Action: Ledger & Calibration Drawer Trigger -->
+        <button onclick="openLedgerDrawer('tx')" class="btn-ink px-3 py-1.5 rounded-lg text-xs font-medium flex items-center gap-1.5 transition-opacity">
+          <span>+ 记一笔 / 账本</span>
+        </button>
+
+        <div class="h-4 w-px bg-[var(--border)] hidden sm:block mx-0.5"></div>
+
+        <!-- Color Convention Switch -->
+        <button onclick="toggleColorMode()" class="btn-outline p-1.5 sm:px-2 rounded-lg text-xs flex items-center gap-1.5" title="切换红涨绿跌 / 绿涨红跌">
+          <span class="flex items-center gap-0.5">
+            <span class="w-2 h-2 rounded-full" style="background: var(--up);"></span>
+            <span class="w-2 h-2 rounded-full" style="background: var(--down);"></span>
+          </span>
+          <span id="lbl-color-mode" class="hidden xl:inline text-[11px]">红涨绿跌</span>
+        </button>
+
+        <!-- Privacy Blur Toggle -->
+        <button onclick="togglePrivacy()" id="btn-privacy" class="btn-outline p-1.5 rounded-lg text-xs" title="隐私模式：隐藏金额与份额">
+          <svg id="ico-eye" class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg>
+          <svg id="ico-eye-off" class="w-3.5 h-3.5 hidden" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9.88 9.88a3 3 0 1 0 4.24 4.24"/><path d="M10.73 5.08A10.43 10.43 0 0 1 12 5c7 0 10 7 10 7a13.16 13.16 0 0 1-1.67 2.68"/><path d="M6.61 6.61A13.526 13.526 0 0 0 2 12s3 7 10 7a9.74 9.74 0 0 0 5.39-1.61"/><line x1="2" x2="22" y1="2" y2="22"/></svg>
+        </button>
+
+        <!-- Theme Toggle -->
+        <button onclick="toggleTheme()" class="btn-outline p-1.5 rounded-lg text-xs" title="切换亮色 / 曜石暗色">
+          <svg id="ico-moon" class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/></svg>
+          <svg id="ico-sun" class="w-3.5 h-3.5 hidden" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2m-7.07-15.07 1.41 1.41m11.32 11.32 1.41 1.41M2 12h2m16 0h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <!-- ========================================================================
+       SINGLE-BOARD MAIN WORKSPACE
+       ======================================================================== -->
+  <main class="max-w-[1440px] w-full mx-auto px-4 sm:px-6 py-5 space-y-5 flex-1">
+    <div class="status-bar flex flex-wrap items-center gap-2 text-xs">
+      <a href="/" class="btn-outline rounded-lg px-2.5 py-1.5">← 交易看板</a>
+      <button id="mode-switch" type="button" onclick="switchWorkspaceMode()" class="btn-outline rounded-lg px-2.5 py-1.5">查看示例</button>
+      <button id="refresh-valuations" type="button" onclick="refreshValuations(true)" class="btn-outline rounded-lg px-2.5 py-1.5">刷新估值</button>
+      <span id="portfolio-status" role="status" class="text-muted">正在读取本地账本…</span>
+    </div>
+
+    <!-- Mobile Valuation Switch -->
+    <div class="sm:hidden seg-wrap rounded-lg p-0.5 grid grid-cols-2 text-xs">
+      <button id="val-intraday-m" onclick="setValuationBasis('intraday')" class="py-1.5 rounded-md font-medium seg-active">盘中估算口径</button>
+      <button id="val-confirmed-m" onclick="setValuationBasis('confirmed')" class="py-1.5 rounded-md font-medium text-muted">确认净值口径</button>
+    </div>
+
+    <!-- 1. KPI STRIP (4 Equal Cards) -->
+    <section id="kpi-strip" class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4"></section>
+
+    <!-- 2. ASYMMETRIC TWO-COLUMN BOARD (~68% Left / ~32% Right) -->
+    <section class="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+
+      <!-- LEFT COLUMN (8 cols): UNIFIED HOLDINGS TABLE -->
+      <div class="lg:col-span-8 card rounded-xl overflow-hidden">
+        <!-- Table Header Toolbar -->
+        <div class="p-4 border-b border-hair space-y-3">
+          <div class="flex flex-wrap items-center justify-between gap-2.5">
+            <div class="flex items-center gap-2">
+              <h2 class="text-sm font-semibold tracking-tight">场内外穿透持仓</h2>
+              <span id="holdings-count-pill" class="mono text-[11px] px-2 py-0.5 rounded subtle-bg text-muted">0 项</span>
+            </div>
+
+            <div class="flex flex-wrap items-center gap-2">
+              <!-- Inline Calibration Mode Toggle -->
+              <button id="btn-inline-calibrate" onclick="toggleInlineCalibrate()" class="btn-outline px-2.5 py-1.5 rounded-lg text-xs font-medium flex items-center gap-1.5 transition-colors">
+                <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M17 3a2.85 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z"/></svg>
+                <span id="lbl-inline-calibrate">快速校准</span>
+              </button>
+
+              <!-- Merge Same Underlying Toggle Switch -->
+              <label class="flex items-center gap-2 px-2.5 py-1.5 rounded-lg border border-hair subtle-bg cursor-pointer select-none">
+                <span class="text-xs font-medium">合并同底层标的</span>
+                <button type="button" id="toggle-merge" onclick="toggleMergeUnderlying()" data-on="true" class="switch-track relative inline-flex h-4 w-8 rounded-full p-0.5">
+                  <span class="switch-thumb inline-block h-3 w-3 rounded-full"></span>
+                </button>
+              </label>
+            </div>
+          </div>
+
+          <!-- Inline Calibration Banner (only visible when active) -->
+          <div id="calibrate-banner" class="hidden rounded-lg px-3 py-2 bg-accent-soft text-xs flex flex-wrap items-center justify-between gap-2">
+            <div class="flex items-center gap-2">
+              <span class="w-2 h-2 rounded-full bg-[var(--accent)]"></span>
+              <span><strong>快速校准模式已开启：</strong>可直接在下方修改任意标的的「持有份额」与「成本价」，失焦或回车即实时重算总资产与偏离度。</span>
+            </div>
+            <button onclick="toggleInlineCalibrate()" class="font-semibold underline">完成校准</button>
+          </div>
+
+          <!-- Filter Pills & Search -->
+          <div class="flex flex-wrap items-center justify-between gap-2.5">
+            <div class="flex flex-wrap items-center gap-1 text-xs" id="filter-pills">
+              <button data-f="all" onclick="setFilterChannel('all')" class="px-2.5 py-1 rounded-md font-medium seg-active">全部</button>
+              <button data-f="场内" onclick="setFilterChannel('场内')" class="px-2.5 py-1 rounded-md font-medium text-muted hover:text-main">场内 ETF</button>
+              <button data-f="场外" onclick="setFilterChannel('场外')" class="px-2.5 py-1 rounded-md font-medium text-muted hover:text-main">场外基金</button>
+              <button data-f="dca" onclick="setFilterChannel('dca')" class="px-2.5 py-1 rounded-md font-medium text-muted hover:text-main">定投中</button>
+            </div>
+
+            <div class="relative w-full sm:w-52">
+              <svg class="w-3.5 h-3.5 text-faint absolute left-2.5 top-1/2 -translate-y-1/2" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
+              <input id="search-input" oninput="setSearchQuery(this.value)" type="text" placeholder="搜索标的或 6 位代码..." class="field-input w-full rounded-lg pl-8 pr-3 py-1.5 text-xs" />
+            </div>
+          </div>
+        </div>
+
+        <!-- Table Body -->
+        <div class="overflow-x-auto">
+          <table class="w-full text-left border-collapse min-w-[740px]">
+            <thead>
+              <tr class="border-b border-hair subtle-bg text-[11px] font-medium text-muted">
+                <th class="py-2.5 pl-4 pr-2">标的与代码</th>
+                <th class="py-2.5 px-2 text-right">最新市值 / 占比</th>
+                <th class="py-2.5 px-2 text-right">持有份额 / 成本</th>
+                <th id="holding-pnl-label" class="py-2.5 px-2 text-right">估算期盈亏</th>
+                <th class="py-2.5 px-2 text-right">累计收益</th>
+                <th class="py-2.5 pl-2 pr-4 text-right w-20">操作</th>
+              </tr>
+            </thead>
+            <tbody id="holdings-tbody" class="divide-y divide-[var(--border)] text-xs"></tbody>
+          </table>
+        </div>
+      </div>
+
+      <!-- RIGHT COLUMN (4 cols): STACKED MODULAR CARDS -->
+      <div class="lg:col-span-4 space-y-5">
+
+        <!-- Card 1: 资产配置与再平衡偏离 -->
+        <div class="card rounded-xl p-4">
+          <div class="flex items-center justify-between mb-3">
+            <div>
+              <h2 class="text-sm font-semibold tracking-tight">资产配置与再平衡偏离</h2>
+              <p class="text-[11px] text-faint mt-0.5">竖线为目标权重 · 偏离 &gt; ±2.5% 提示调仓</p>
+            </div>
+            <button id="btn-edit-targets" onclick="toggleEditTargets()" class="text-xs font-medium text-accent hover:underline">调整目标比例</button>
+          </div>
+          <div id="rebalance-container" class="space-y-3.5"></div>
+        </div>
+
+        <!-- Card 2: 近期定投预告 -->
+        <div class="card rounded-xl p-4">
+          <div class="flex items-center justify-between mb-3">
+            <div>
+              <h2 class="text-sm font-semibold tracking-tight">近期定投预告</h2>
+              <p class="text-[11px] text-faint mt-0.5">按计划日期排列</p>
+            </div>
+            <button onclick="openDcaDrawer()" class="text-xs font-medium text-accent hover:underline">管理全部 →</button>
+          </div>
+          <div id="upcoming-dca-feed" class="space-y-2.5"></div>
+        </div>
+
+      </div>
+    </section>
+  </main>
+
+  <!-- ========================================================================
+       SHARED DRAWER BACKDROP & SLIDE-OVER CONTAINER
+       ======================================================================== -->
+  <div id="drawer-backdrop" onclick="closeAllDrawers()" class="drawer-backdrop fixed inset-0 z-40 bg-black/35 backdrop-blur-[1px]"></div>
+
+  <!-- DRAWER 1: 持仓详情与快捷配置抽屉 -->
+  <aside id="drawer-holding" class="drawer-panel fixed top-0 right-0 z-50 h-full w-full max-w-[480px] card border-l border-hair flex flex-col shadow-2xl">
+    <div id="drawer-holding-content" class="flex flex-col h-full"></div>
+  </aside>
+
+  <!-- DRAWER 2: 全局定投调度抽屉 -->
+  <aside id="drawer-dca" class="drawer-panel fixed top-0 right-0 z-50 h-full w-full max-w-[520px] card border-l border-hair flex flex-col shadow-2xl">
+    <div id="drawer-dca-content" class="flex flex-col h-full"></div>
+  </aside>
+
+  <!-- DRAWER 3: 记一笔与账本校准抽屉 -->
+  <aside id="drawer-ledger" class="drawer-panel fixed top-0 right-0 z-50 h-full w-full max-w-[540px] card border-l border-hair flex flex-col shadow-2xl">
+    <div id="drawer-ledger-content" class="flex flex-col h-full"></div>
+  </aside>
+
+  <input id="portfolio-import" type="file" accept=".json,application/json" hidden onchange="previewLedgerImport(this)">
+  <dialog id="import-dialog" class="confirm-import card rounded-xl p-4 w-full max-w-[480px]">
+    <div class="space-y-3">
+      <h2 class="text-sm font-semibold">导入账本预览</h2>
+      <p id="import-summary" class="text-xs text-muted"></p>
+      <p id="import-warnings" class="text-xs text-muted"></p>
+      <p class="text-xs text-up">确认后将替换当前真实账本。</p>
+      <div class="flex justify-between gap-2">
+        <button type="button" class="btn-outline px-3 py-1.5 rounded-lg text-xs" onclick="document.getElementById('import-dialog').close()">取消</button>
+        <button id="commit-import" type="button" class="btn-ink px-3 py-1.5 rounded-lg text-xs" onclick="commitLedgerImport()">确认导入</button>
+      </div>
+    </div>
+  </dialog>
+
+  <!-- TOAST CONTAINER -->
+  <div id="toast-container" class="fixed bottom-5 right-5 z-50 flex flex-col gap-2 pointer-events-none"></div>
+
+  <!-- ========================================================================
+       APPLICATION LOGIC & REACTIVE STATE STORE
+       ======================================================================== -->
+  <script src="/portfolio/api.js"></script>
+  <script src="/portfolio/cockpit.js"></script>
+</body>
+</html>

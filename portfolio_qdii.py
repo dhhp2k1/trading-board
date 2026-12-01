@@ -1,0 +1,173 @@
+"""018147 observable portfolio contribution, anchored to a confirmed NAV."""
+
+from concurrent.futures import ThreadPoolExecutor, TimeoutError
+from datetime import datetime, timedelta, timezone
+import json
+import math
+import os
+from threading import Lock
+from time import monotonic
+from urllib.parse import urlencode
+from urllib.request import Request, urlopen
+
+
+REPORT_DATE = "2026-09-30"
+REPORT_URL = "https://static.99fund.com/announcement/public/2026/10/26/846320644056.PDF"
+ASSETS = {
+    "TSM": (0.0977, "USD"), "NVDA": (0.0945, "USD"),
+    "000660.KS": (0.0892, "KRW"), "005930.KS": (0.0849, "KRW"),
+    "SNDK": (0.0767, "USD"), "LITE": (0.0444, "USD"),
+    "ASX": (0.0337, "USD"), "3711.TW": (0.0102, "TWD"),
+    "MU": (0.0421, "USD"), "WDC": (0.0411, "USD"), "ASML": (0.0357, "USD"),
+    "DRAM": (0.0294, "USD"), "SMH": (0.0132, "USD"),
+}
+REPORT_NAV = 3_506_349_027.79 + 8_337_640_923.22
+FUTURES = {"FNGZ26.NYB": 391_340_291.46 / REPORT_NAV,
+           "SOXZ26.CME": 858_018_064.50 / REPORT_NAV}
+FX = {"USD": "CNY=X", "KRW": "KRWCNY=X", "TWD": "TWDCNY=X"}
+POOL = ThreadPoolExecutor(max_workers=6, thread_name_prefix="portfolio-qdii")
+REFRESH = ThreadPoolExecutor(max_workers=1, thread_name_prefix="portfolio-qdii-refresh")
+LOCK = Lock()
+_pending = None
+_latest = None
+
+
+def positive(value):
+    return isinstance(value, (int, float)) and math.isfinite(value) and value > 0
+
+
+def boats_quotes(now):
+    key = os.getenv("APCA_API_KEY_ID")
+    secret = os.getenv("APCA_API_SECRET_KEY")
+    if not key or not secret:
+        return {}
+    symbols = ",".join(symbol for symbol, (_, currency) in ASSETS.items() if currency == "USD")
+    query = urlencode({"symbols": symbols, "feed": "boats"})
+    request = Request("https://data.alpaca.markets/v2/stocks/quotes/latest?" + query,
+                      headers={"APCA-API-KEY-ID": key, "APCA-API-SECRET-KEY": secret})
+    try:
+        with urlopen(request, timeout=4) as response:
+            quotes = json.load(response).get("quotes", {})
+    except (AttributeError, OSError, ValueError):
+        return {}
+    if not isinstance(quotes, dict):
+        return {}
+    prices = {}
+    for symbol, quote in quotes.items():
+        try:
+            stamp = datetime.fromisoformat(quote["t"].replace("Z", "+00:00"))
+            bid, ask = quote["bp"], quote["ap"]
+            if 0 <= (now - stamp).total_seconds() <= 120 and positive(bid) and positive(ask) and bid <= ask:
+                prices[symbol] = ((bid + ask) / 2, stamp, "Alpaca BOATS")
+        except (AttributeError, KeyError, TypeError, ValueError):
+            continue
+    return prices
+
+
+def market_values(result, currency, nav_date, now, live=None):
+    meta = result.get("meta", {})
+    if meta.get("currency") != currency:
+        return None
+    stamps = result.get("timestamp") or []
+    closes = (((result.get("indicators") or {}).get("quote") or [{}])[0] or {}).get("close") or []
+    anchor = next((close for stamp, close in zip(stamps, closes)
+                   if positive(stamp) and positive(close)
+                   and datetime.fromtimestamp(stamp, timezone.utc).date() == nav_date), None)
+    if not positive(anchor):
+        return None
+    if live is None:
+        price, stamp = meta.get("regularMarketPrice"), meta.get("regularMarketTime")
+        if not positive(price) or not positive(stamp):
+            return None
+        live = (price, datetime.fromtimestamp(stamp, timezone.utc), "雅虎行情")
+    price, stamp, source = live
+    elapsed = now - stamp
+    if elapsed < timedelta(0) or elapsed > timedelta(days=4):
+        return None
+    if stamp.astimezone(timezone.utc).date() < nav_date:
+        return None
+    return price / anchor, stamp, source
+
+
+def estimate(code, confirmed, now, *, chart):
+    global _pending, _latest
+    if code != "018147" or not confirmed or not positive(confirmed.get("price")):
+        return None
+    key = (confirmed["date"], confirmed["price"])
+    with LOCK:
+        if _pending and _pending[1].done():
+            completed_key, task = _pending
+            _pending = None
+            try:
+                _latest = (completed_key, monotonic(), task.result())
+            except (OSError, ValueError, TypeError, AttributeError, KeyError):
+                _latest = None
+        last = _latest if _latest and _latest[0] == key else None
+        if last and monotonic() - last[1] < 30:
+            return last[2]
+        if _pending is None:
+            _pending = (key, REFRESH.submit(_estimate, confirmed, now, chart, boats_quotes))
+        pending_key, task = _pending
+    if last:
+        return last[2]
+    if pending_key == key:
+        try:
+            return task.result(timeout=0.5)
+        except (TimeoutError, OSError, ValueError, TypeError, AttributeError, KeyError):
+            pass
+    return {"partial": True, "reportDate": REPORT_DATE, "reportUrl": REPORT_URL,
+            "baselineDate": confirmed["date"], "baselinePrice": confirmed["price"],
+            "coverage": 0, "contributions": [], "missing": ["行情刷新中"]}
+
+
+def _estimate(confirmed, now, chart, overnight):
+    nav_date = datetime.fromisoformat(confirmed["date"]).date()
+    symbols = [*ASSETS, *FUTURES, *FX.values()]
+    futures = {symbol: POOL.submit(chart, symbol, "1mo", "1d") for symbol in symbols}
+    boats = POOL.submit(overnight, now)
+    data = {}
+    for symbol, future in futures.items():
+        try:
+            data[symbol] = future.result()
+        except (OSError, ValueError, KeyError):
+            data[symbol] = {}
+    live = boats.result()
+    currency_values = {currency: market_values(data[symbol], "CNY", nav_date, now)
+                       for currency, symbol in FX.items()}
+    contributions, missing = [], []
+    for symbol, (weight, currency) in ASSETS.items():
+        local = market_values(data[symbol], currency, nav_date, now, live.get(symbol))
+        fx = currency_values[currency]
+        if not local or not fx:
+            missing.append(symbol if not local else f"{symbol}（{currency}/CNY 缺报价或基准）")
+            continue
+        ratio, stamp, source = local
+        fx_ratio, fx_stamp, _ = fx
+        contributions.append({
+            "symbol": symbol, "kind": "asset", "weight": weight,
+            "contribution": weight * (ratio * fx_ratio - 1),
+            "timestamp": stamp.isoformat(), "fxTimestamp": fx_stamp.isoformat(), "source": source,
+        })
+    weight = sum(row["weight"] for row in contributions)
+    usd = currency_values["USD"]
+    for symbol, notional in FUTURES.items():
+        local = market_values(data[symbol], "USD", nav_date, now)
+        if not local or not usd or now.date().isoformat() > "2026-12-18":
+            missing.append(f"{symbol}（期货合约或基准不可用）")
+            continue
+        ratio, stamp, source = local
+        fx_ratio, fx_stamp, _ = usd
+        contributions.append({
+            "symbol": symbol, "kind": "futures", "weight": notional,
+            "contribution": notional * (ratio - 1) * fx_ratio,
+            "timestamp": stamp.isoformat(), "fxTimestamp": fx_stamp.isoformat(), "source": source,
+        })
+    observed_change = sum(row["contribution"] for row in contributions)
+    return {
+        "partial": True, "reportDate": REPORT_DATE, "reportUrl": REPORT_URL,
+        "coverage": weight, "contributions": contributions,
+        "baselineDate": confirmed["date"], "baselinePrice": confirmed["price"],
+        "missing": [*missing, "未逐项披露的股票及其他资产"],
+        "price": confirmed["price"] * (1 + observed_change) if contributions else None,
+        "method": "披露持仓贡献（含汇率）",
+    }

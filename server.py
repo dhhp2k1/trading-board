@@ -22,9 +22,9 @@ from concurrent.futures import TimeoutError as FutureTimeout
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 
 # 版本戳：每次发版改这里。顶栏会显示，桌面启动器也用它判断后台跑的是不是旧版本
-VERSION = "0.8.22"
+VERSION = "0.8.23"
 CHANNEL = "next"
-BUILD = "2026-11-30 13:50"
+BUILD = "2026-12-01 12:29"
 
 PORT = int(os.environ.get("BOARD_PORT", "8765"))
 ROOT = os.path.dirname(os.path.abspath(__file__))
@@ -732,6 +732,8 @@ class Handler(SimpleHTTPRequestHandler):
         path = urllib.parse.urlparse(self.path).path
         if self.client_address[0] != "127.0.0.1":
             return self.send_json({"error": "forbidden"}, 403)
+        if path.startswith("/api/portfolio/"):
+            return self.handle_portfolio(path, write=True)
         if path == "/api/shutdown":
             self.send_json({"ok": True, "version": VERSION})
             threading.Thread(target=self.server.shutdown, daemon=True).start()
@@ -753,6 +755,11 @@ class Handler(SimpleHTTPRequestHandler):
     def do_GET(self):
         u = urllib.parse.urlparse(self.path)
         qs = urllib.parse.parse_qs(u.query)
+        if u.path == "/api/portfolio" or u.path.startswith("/api/portfolio/"):
+            return self.handle_portfolio(u.path)
+        if u.path in ("/portfolio", "/portfolio/"):
+            self.path = "/portfolio/index.html"
+            return super().do_GET()
         if u.path == "/api/version":
             return self.send_json({"version": VERSION, "build": BUILD, "channel": CHANNEL, "pid": os.getpid()})
         if u.path == "/api/update/check":
@@ -824,6 +831,36 @@ class Handler(SimpleHTTPRequestHandler):
         if u.path == "/":
             self.path = "/index.html"
         return super().do_GET()
+
+    def handle_portfolio(self, path, *, write=False):
+        host = self.headers.get("Host")
+        allowed_hosts = {f"127.0.0.1:{PORT}", f"localhost:{PORT}"}
+        origin = self.headers.get("Origin")
+        if host not in allowed_hosts or (origin is not None and origin != f"http://{host}"):
+            return self.send_json({"error": "仅支持本机同源请求"}, 403)
+        if not write and self.headers.get("Sec-Fetch-Site") in ("cross-site", "same-site"):
+            return self.send_json({"error": "仅支持本机同源请求"}, 403)
+        try:
+            import portfolio_api
+            if not write:
+                return self.send_json(portfolio_api.read(
+                    path, get_quotes=get_quotes, http_get=http_get, yahoo_chart=yahoo_chart))
+            if self.headers.get_content_type() != "application/json":
+                return self.send_json({"error": "需要 JSON 请求体"}, 415)
+            size = int(self.headers.get("Content-Length", "0"))
+            if not 0 < size <= 8 * 1024 * 1024:
+                return self.send_json({"error": "请求体为空或超过 8 MiB"}, 413)
+            payload = json.loads(self.rfile.read(size))
+            if not isinstance(payload, dict):
+                raise ValueError("需要 JSON 对象")
+            return self.send_json(portfolio_api.write(path, payload))
+        except ValueError as exc:
+            return self.send_json({"error": str(exc)}, getattr(exc, "status", 400))
+        except KeyError:
+            return self.send_json({"error": "接口不存在"}, 404)
+        except Exception as exc:
+            print(f"持仓驾驶舱请求失败：{type(exc).__name__}", file=sys.stderr)
+            return self.send_json({"error": "持仓驾驶舱暂不可用"}, 503)
 
 
 def take_over_port():

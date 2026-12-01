@@ -1,0 +1,424 @@
+"""Dated market inputs for the local portfolio tracker."""
+import json
+import re
+import sqlite3
+from concurrent.futures import ThreadPoolExecutor, wait
+from contextlib import closing
+from datetime import date, datetime, time, timedelta, timezone
+from threading import Lock
+
+from etf_peers import catalog, number, positive
+
+BJ = timezone(timedelta(hours=8))
+CLOSE = time(15)
+POOL = ThreadPoolExecutor(max_workers=6, thread_name_prefix="portfolio-market")
+LOCK = Lock()
+PENDING = {}
+RETRY_SECONDS = 25
+SYMBOL = re.compile(r"(sh|sz)\d{6}")
+FUND = re.compile(r"\d{6}")
+FUND_REFERER = "https://fundf10.eastmoney.com/"
+LINKS = {
+    # 华夏沪深300ETF联接 2025 年年报及恒生科技 ETF 联接 2023 年中期报告。
+    "000051": "sh510330", "005658": "sh510330", "022983": "sh510330",
+    "013402": "sh513180", "013403": "sh513180",
+    # 广发纳指100ETF联接（QDII）2025 年四季度报告中的人民币份额。
+    "270042": "sz159941", "006479": "sz159941", "021778": "sz159941",
+    # 博时黄金 ETF 联接产品资料概要，目标为博时黄金 ETF。
+    "002610": "sz159937", "002611": "sz159937", "021499": "sz159937",
+    # 易方达沪深300ETF发起式联接 A 产品资料。
+    "110020": "sh510310",
+}
+
+
+def _iso_day(value):
+    try:
+        return date.fromisoformat(value).isoformat()
+    except (TypeError, ValueError):
+        return None
+
+
+def _stamp(value):
+    try:
+        stamp = datetime.fromisoformat(value)
+        return stamp.replace(tzinfo=BJ) if stamp.tzinfo is None else stamp.astimezone(BJ)
+    except (TypeError, ValueError):
+        return None
+
+
+def _read_cache(path, key):
+    with closing(sqlite3.connect(path, timeout=1)) as db, db:
+        db.execute("""
+            CREATE TABLE IF NOT EXISTS portfolio_source_cache (
+                key TEXT PRIMARY KEY, payload TEXT, observed REAL, attempted REAL
+            )
+        """)
+        row = db.execute("SELECT payload, observed, attempted FROM portfolio_source_cache WHERE key=?",
+                         (key,)).fetchone()
+    return (json.loads(row[0]) if row[0] else None, row[1], row[2]) if row else (None, 0, 0)
+
+
+def _write_cache(path, key, value, observed, attempted):
+    with closing(sqlite3.connect(path, timeout=1)) as db, db:
+        db.execute("""
+            INSERT INTO portfolio_source_cache VALUES (?, ?, ?, ?)
+            ON CONFLICT(key) DO UPDATE SET payload=excluded.payload,
+                observed=excluded.observed, attempted=excluded.attempted
+        """, (key, json.dumps(value, ensure_ascii=False) if value else None, observed, attempted))
+
+
+def _cache_order(value):
+    return value.get("timestamp") or value.get("date") or ""
+
+
+def _load(path, key, ttl, fetch, current):
+    try:
+        stored, observed, attempted = _read_cache(path, key)
+    except (OSError, ValueError, sqlite3.Error):
+        stored, observed, attempted = None, 0, 0
+    if stored and 0 <= current - observed < ttl:
+        return stored, False
+    if 0 <= current - attempted < RETRY_SECONDS:
+        return stored, True
+    try:
+        value = fetch()
+    except (OSError, ValueError, TypeError, AttributeError, KeyError):
+        value = None
+    if value and (not stored or _cache_order(value) >= _cache_order(stored)):
+        stored, observed = value, current
+    else:
+        value = None
+    try:
+        _write_cache(path, key, stored, observed, current)
+    except (OSError, sqlite3.Error):
+        pass
+    return stored, not value
+
+
+def _enqueue(path, key, ttl, fetch, current):
+    identity = (str(path), key)
+    with LOCK:
+        future = PENDING.get(identity)
+        if future is None:
+            if len(PENDING) >= 128:
+                return None
+            future = POOL.submit(_load, path, key, ttl, fetch, current)
+            PENDING[identity] = future
+
+    def forget(done):
+        with LOCK:
+            if PENDING.get(identity) is done:
+                del PENDING[identity]
+
+    future.add_done_callback(forget)
+    return future
+
+
+def _rows(items, now):
+    upper = now.date().isoformat()
+    rows = {}
+    for day, price in items:
+        day, price = _iso_day(day), positive(price)
+        if day and price and day <= upper:
+            rows[day] = price
+    return sorted(rows.items())
+
+
+def _nav(code, http_get, now):
+    nav_rows = []
+    qdii = False
+    try:
+        url = f"https://api.fund.eastmoney.com/f10/lsjz?fundCode={code}&pageIndex=1&pageSize=8"
+        payload = json.loads(http_get(url, referer=FUND_REFERER, timeout=3))
+        data = payload.get("Data") or {}
+        qdii = data.get("FundType") == "007"
+        entries = data.get("LSJZList") or []
+        nav_rows = _rows(((row.get("FSRQ"), row.get("DWJZ")) for row in entries), now)
+    except (OSError, ValueError, TypeError, AttributeError):
+        pass
+    if not nav_rows:
+        text = http_get(f"https://fund.eastmoney.com/pingzhongdata/{code}.js",
+                        referer="https://fund.eastmoney.com/", timeout=3)
+        match = re.search(r"Data_netWorthTrend\s*=\s*(\[.*?\]);", text, re.DOTALL)
+        if match:
+            entries = json.loads(match[1])[-12:]
+            nav_rows = _rows(((datetime.fromtimestamp(row["x"] / 1000, BJ).date().isoformat(),
+                               row.get("y")) for row in entries), now)
+    if not nav_rows:
+        return None
+    day, price = nav_rows[-1]
+    return _quote(price, nav_rows[-2][1] if len(nav_rows) > 1 else None, day, None,
+                  "天天基金单位净值", "nav", qdii=qdii)
+
+
+def _public_estimate(code, http_get, now):
+    text = http_get(f"https://fundgz.1234567.com.cn/js/{code}.js",
+                    referer="https://fund.eastmoney.com/", timeout=3)
+    match = re.fullmatch(r"\s*jsonpgz\((.*)\)\s*;?\s*", text, re.DOTALL)
+    if not match or not match[1].strip():
+        return None
+    row = json.loads(match[1])
+    stamp = _stamp(row.get("gztime"))
+    price, baseline = positive(row.get("gsz")), positive(row.get("dwjz"))
+    baseline_day = _iso_day(row.get("jzrq"))
+    if (str(row.get("fundcode")) == code and stamp and stamp <= now and
+            price and baseline and baseline_day and baseline_day < stamp.date().isoformat()):
+        return _quote(price, baseline, stamp.date().isoformat(), stamp.isoformat(sep=" "),
+                      "天天基金净值估算", "public-estimate", baselineDate=baseline_day, baselinePrice=baseline)
+    return None
+
+
+def _close_rows(symbol, http_get, now):
+    try:
+        url = f"https://web.ifzq.gtimg.cn/appstock/app/fqkline/get?param={symbol},day,,,64,"
+        payload = json.loads(http_get(url, timeout=3))
+        bars = ((payload.get("data") or {}).get(symbol) or {}).get("day") or []
+        rows = _completed(_rows(((r[0], r[2]) for r in bars if len(r) >= 3), now), now)
+        if rows:
+            return {"date": rows[-1][0], "rows": rows, "source": "腾讯不复权收盘价"}
+    except (OSError, ValueError, TypeError, AttributeError):
+        pass
+    sid = f"{1 if symbol.startswith('sh') else 0}.{symbol[2:]}"
+    url = ("https://push2his.eastmoney.com/api/qt/stock/kline/get?"
+           f"secid={sid}&klt=101&fqt=0&end=20500101&lmt=64&fields1=f1,f2,f3&fields2=f51,f52,f53")
+    payload = json.loads(http_get(url, referer="https://quote.eastmoney.com/", timeout=3))
+    bars = ((payload.get("data") or {}).get("klines") or [])
+    rows = _completed(_rows(((r[0], r[2]) for row in bars if len(r := row.split(",")) >= 3), now), now)
+    return {"date": rows[-1][0], "rows": rows, "source": "东方财富不复权收盘价"} if rows else None
+
+
+def _quote(price, previous, day, stamp, source, method, **extra):
+    return {"price": price, "previous": previous, "date": day, "timestamp": stamp,
+            "source": source, "method": method, **extra}
+
+
+def _market_quote(raw, now):
+    stamp = _stamp(raw.get("time"))
+    price, previous = positive(raw.get("price")), positive(raw.get("prevClose"))
+    if (not stamp or stamp > now or not price or stamp.time() < time(9, 30) or
+            ("open" in raw and not positive(raw["open"]))):
+        return None
+    valued = _stamp(raw.get("valuationTime"))
+    iopv, iopv_source = positive(raw.get("iopv")), "集思录"
+    if not valued and iopv and raw.get("source") == "腾讯":
+        valued, iopv_source = stamp, "腾讯 IOPV"
+    if not valued or valued > now or abs((stamp - valued).total_seconds()) > 60:
+        iopv = None
+    bid, ask = positive(raw.get("bid")), positive(raw.get("ask"))
+    amount = number(raw.get("amount"))
+    spread = 20000 * (ask - bid) / (ask + bid) if bid and ask and ask >= bid else None
+    return _quote(price, previous, stamp.date().isoformat(), stamp.isoformat(sep=" "),
+                  raw.get("source") or "腾讯", "market",
+                  iopv=iopv, valuationTime=valued.isoformat(sep=" ") if iopv else None,
+                  iopvSource=iopv_source if iopv else None, bid=bid, ask=ask,
+                  amount=amount if amount is not None and amount >= 0 else None, spreadBps=spread)
+
+
+def _completed(rows, now):
+    today = now.date().isoformat()
+    return [(day, price) for day, price in rows
+            if day < today or day == today and now.time() >= CLOSE]
+
+
+def _expected_close(now):
+    day = now.date()
+    if now.time() < CLOSE:
+        day -= timedelta(days=1)
+    while day.weekday() >= 5:
+        day -= timedelta(days=1)
+    return day.isoformat()
+
+
+def _stale_stamp(quote, stale, now):
+    stamp = _stamp(quote["timestamp"])
+    if stale or quote["date"] != now.date().isoformat():
+        return True
+    active = time(9, 30) <= now.time() < time(11, 30) or time(13) <= now.time() < CLOSE
+    return not stamp or active and (now - stamp).total_seconds() > 180
+
+
+def _proxy(nav, quote, rows, holding, reference, stale, now):
+    if not quote or quote["date"] <= nav["date"]:
+        return None
+    baseline = dict(rows).get(nav["date"])
+    exposure = number(holding.get("exposure"))
+    if exposure is None or not 0 <= exposure <= 1:
+        exposure = .95
+    method = "etf-proxy" if baseline else "etf-single-day"
+    price_base = baseline or quote["previous"]
+    if not price_base:
+        return None
+    value = nav["price"] * (1 + (quote["price"] / price_base - 1) * exposure)
+    previous = nav["price"] * (1 + (quote["previous"] / price_base - 1) * exposure) if quote["previous"] else None
+    return _quote(value, previous, quote["date"], quote["timestamp"],
+                  "目标 ETF 估算" if baseline else "目标 ETF 单日近似估算", method,
+                  freshness="estimated", stale=_stale_stamp(quote, stale, now), incomplete=not baseline,
+                  baselineDate=nav["date"], baselinePrice=nav["price"], referenceSymbol=reference,
+                  referenceBaseline=baseline, exposure=exposure)
+
+
+def _reference(holding, holdings, groups):
+    explicit = holding.get("referenceSymbol")
+    if isinstance(explicit, str) and SYMBOL.fullmatch(explicit):
+        return explicit
+    known = LINKS.get(str(holding.get("code")))
+    if known:
+        return known
+    underlying = holding.get("underlyingId")
+    if underlying in groups:
+        return underlying
+    if underlying:
+        candidates = sorted(symbol for h in holdings if h.get("channel") == "场内" and
+                            h.get("underlyingId") == underlying and (symbol := _listed_symbol(h)))
+        if candidates:
+            return candidates[0]
+        for symbol, group in groups.items():
+            if group["key"] == underlying:
+                return symbol
+    return None
+
+
+def _listed_symbol(holding):
+    symbol = holding.get("symbol") or holding.get("code")
+    if isinstance(symbol, str) and SYMBOL.fullmatch(symbol):
+        return symbol
+    if isinstance(symbol, str) and FUND.fullmatch(symbol):
+        if symbol[0] == "5":
+            return "sh" + symbol
+        if symbol[:2] in ("15", "16"):
+            return "sz" + symbol
+    return None
+
+
+def _fresh_nav(nav, qdii, now):
+    expected = _expected_close(now)
+    # Ordinary domestic NAV is normally posted in the evening.
+    if now.time() < time(22) and expected == now.date().isoformat():
+        expected = _expected_close(now.replace(hour=14))
+    lag = nav["date"] < expected
+    return ("qdii_lag" if qdii and lag else "confirmed"), lag
+
+
+def valuations(holdings, *, get_quotes, http_get, db_path, now=None, special_estimate=None):
+    """Return live and completed valuations keyed by stable holding IDs."""
+    now = datetime.now(BJ) if now is None else (now.replace(tzinfo=BJ) if now.tzinfo is None else now.astimezone(BJ))
+    groups, _ = catalog()
+    refs = {h["id"]: _reference(h, holdings, groups) for h in holdings if h.get("channel") != "场内"}
+    listed_symbols = {symbol for h in holdings if h.get("channel") == "场内" and (symbol := _listed_symbol(h))}
+    symbols = set(listed_symbols)
+    symbols.update(ref for ref in refs.values() if ref)
+    otc_codes = {code for h in holdings if h.get("channel") != "场内" and
+                 FUND.fullmatch(code := str(h.get("code")))}
+    quote_lock = Lock()
+    fetched_quotes = None
+
+    def load_quote(symbol):
+        nonlocal fetched_quotes
+        with quote_lock:
+            if fetched_quotes is None:
+                fetched_quotes = {}
+                fetched_quotes.update(get_quotes(sorted(symbols)))
+        return _market_quote(fetched_quotes.get(symbol, {}), now)
+
+    current = now.timestamp()
+    jobs = {}
+
+    def schedule(kind, key, ttl, fn):
+        jobs[kind, key] = _enqueue(db_path, f"{kind}:{key}", ttl, fn, current)
+
+    for symbol in sorted(symbols):
+        schedule("close", symbol, 30 if time(14, 58) <= now.time() <= time(15, 3) else 180,
+                 lambda s=symbol: _close_rows(s, http_get, now))
+        schedule("market", symbol, 12, lambda s=symbol: load_quote(s))
+    for code in sorted(otc_codes | {symbol[2:] for symbol in listed_symbols}):
+        schedule("nav", code, 120, lambda c=code: _nav(c, http_get, now))
+    for code in sorted(otc_codes):
+        if code != "018147":
+            schedule("estimate", code, 45, lambda c=code: _public_estimate(c, http_get, now))
+
+    wait([future for future in jobs.values() if future is not None], timeout=8)
+
+    def resolve(kind, key):
+        future = jobs.get((kind, key))
+        if future is not None and future.done():
+            return future.result()
+        if key is None:
+            return None, True
+        try:
+            value, _, _ = _read_cache(db_path, f"{kind}:{key}")
+            return value, True
+        except (OSError, ValueError, sqlite3.Error):
+            return None, True
+
+    result = {}
+    for holding in holdings:
+        key = holding["id"]
+        listed = holding.get("channel") == "场内"
+        symbol = _listed_symbol(holding) if listed else refs.get(key)
+        market, stale_market = resolve("market", symbol)
+        history_rows, stale_history = resolve("close", symbol)
+        rows = _completed(history_rows["rows"], now) if history_rows else []
+        group = groups.get(symbol, {})
+        qdii = bool(holding.get("qdii") or str(holding.get("code")) == "018147" or
+                    "跨境" in group.get("market", ""))
+        intraday, confirmed, details, meta = None, None, None, None
+        if listed:
+            unit_nav, stale_unit_nav = resolve("nav", symbol[2:] if symbol else None)
+            quote_fields = market or {}
+            iopv = quote_fields.get("iopv")
+            nav_premium = ((market["price"] / unit_nav["price"] - 1) * 100
+                           if market and unit_nav and unit_nav["date"] <= market["date"] else None)
+            meta = {
+                "iopv": iopv, "valuationTime": quote_fields.get("valuationTime"),
+                "source": quote_fields.get("iopvSource"),
+                "premium": (market["price"] / iopv - 1) * 100 if iopv else None,
+                "index": group.get("index"),
+                "bid": quote_fields.get("bid"), "ask": quote_fields.get("ask"),
+                "amount": quote_fields.get("amount"), "spreadBps": quote_fields.get("spreadBps"),
+                "unitNav": unit_nav["price"] if unit_nav else None,
+                "unitNavDate": unit_nav["date"] if unit_nav else None,
+                "unitNavSource": unit_nav["source"] if unit_nav else None,
+                "unitNavStale": stale_unit_nav if unit_nav else None,
+                "navPremium": nav_premium,
+            }
+            if market:
+                intraday = {**market, "freshness": "realtime", "stale": _stale_stamp(market, stale_market, now)}
+            if rows:
+                day, price = rows[-1]
+                previous = rows[-2][1] if len(rows) > 1 else None
+                confirmed = _quote(price, previous, day, f"{day} 15:00:00+08:00",
+                                   history_rows["source"], "close", freshness="confirmed",
+                                   stale=stale_history or day < _expected_close(now))
+        else:
+            code = str(holding.get("code"))
+            nav, stale_nav = resolve("nav", code)
+            if nav:
+                qdii = qdii or nav.get("qdii", False)
+                freshness, lag = _fresh_nav(nav, qdii, now)
+                confirmed = {**nav, "freshness": freshness, "stale": stale_nav or (lag and not qdii)}
+                estimate, stale_estimate = resolve("estimate", code)
+                today = now.date().isoformat()
+                if code == "018147" and special_estimate:
+                    try:
+                        estimate = special_estimate(code, confirmed, now)
+                    except (OSError, ValueError, TypeError, AttributeError, KeyError):
+                        estimate = None
+                    if estimate:
+                        if estimate.get("partial"):
+                            details = estimate
+                        elif positive(estimate.get("price")):
+                            intraday = {**estimate, "method": "special-provider", "freshness": "estimated"}
+                elif (estimate and estimate["date"] == today and estimate["baselineDate"] == nav["date"] and
+                      estimate["baselinePrice"] == nav["price"]):
+                    intraday = {**estimate, "freshness": "estimated",
+                                "stale": _stale_stamp(estimate, stale_estimate, now)}
+                if not intraday and not details and symbol:
+                    intraday = _proxy(nav, market, rows, holding, symbol,
+                                      stale_market or stale_nav or stale_history, now)
+        if not intraday and confirmed:
+            intraday = {**confirmed, "previous": None, "fallback": True, "incomplete": True}
+        result[key] = {"intraday": intraday, "confirmed": confirmed,
+                       "confirmed_nav_date": confirmed["date"] if confirmed and not listed else None,
+                       "etfMeta": meta, "qdii": qdii, "estimateDetails": details,
+                       "underlyingId": group.get("key"), "underlying": group.get("index")}
+    return {"valuations": result}
