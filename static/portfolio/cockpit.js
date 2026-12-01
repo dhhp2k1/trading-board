@@ -446,7 +446,7 @@ function getHoldingMetrics(h) {
   const prev = Number.isFinite(quote?.previous) && quote.previous > 0 && !quote.fallback && !quote.incomplete
     ? quote.previous : NaN;
   const value = h.shares * price;
-  const cost = h.shares * h.avgCost;
+  const cost = Number.isFinite(h.totalCost) ? h.totalCost : h.shares * h.avgCost;
   const dailyPnl = h.shares * (price - prev);
   const dailyPct = (price - prev) / prev * 100;
   const totalPnl = value - cost;
@@ -454,14 +454,14 @@ function getHoldingMetrics(h) {
   return { quote, record, price, prev, value, cost, dailyPnl, dailyPct, totalPnl, totalPct };
 }
 
-function getPortfolioSummary() {
+function getPortfolioSummary(positions = state.holdings) {
   let value = 0, totalCost = 0, coveredCost = 0, daily = 0, baseline = 0, onExchangeVal = 0, offExchangeVal = 0;
   let holdings = 0, covered = 0, comparable = 0;
   const byClass = Object.create(null);
   const dates = new Set();
   const dailyDates = new Set();
 
-  state.holdings.filter(h => h.shares > 0).forEach(h => {
+  positions.filter(h => h.shares > 0).forEach(h => {
     holdings++;
     const m = getHoldingMetrics(h);
     totalCost += m.cost;
@@ -491,7 +491,7 @@ function getPortfolioSummary() {
 }
 
 function dateLabel(dates) {
-  const list = asArray(dates).filter(Boolean).slice().sort();
+  const list = (dates instanceof Set ? [...dates] : asArray(dates)).filter(Boolean).sort();
   if (!list.length) return '—';
   return list.length === 1 ? list[0] : list[0] + ' 至 ' + list.at(-1);
 }
@@ -512,15 +512,25 @@ function quoteLabel(quote) {
 
 function renderValuationDetail(h, m) {
   const etf = m.record?.etfMeta;
+  const confirmed = m.record?.confirmed;
+  const confirmsClose = h.channel === '场内' && m.record && !etf;
+  const confirmedDate = confirmsClose ? confirmed?.date : m.record?.confirmed_nav_date || confirmed?.date;
+  const marketQuote = m.record?.intraday;
+  const missingMarket = h.channel === '场内' && m.record && (!marketQuote || marketQuote.fallback);
   const details = m.record?.estimateDetails;
   const numbers = (value, suffix = '') => Number.isFinite(value) ? escapeHtml(value) + suffix : '—';
   let extra = '';
   if (etf) {
+    const iopvProvenance = [etf.source, etf.valuationTime].filter(Boolean).map(escapeHtml).join(' · ');
+    const navProvenance = [etf.unitNavSource, etf.unitNavDate].filter(Boolean).map(escapeHtml).join(' · ');
+    const marketDate = !marketQuote?.fallback && marketQuote?.method === 'market' ? marketQuote.date : null;
+    const crossDatePremium = Number.isFinite(etf.navPremium) && marketDate && marketDate !== etf.unitNavDate;
     extra = `<div class="p-3 rounded-lg subtle-bg space-y-2">
-      <div class="font-semibold">场内 ETF</div>
+      <div class="font-semibold">场内基金${etf.index ? ' · ' + escapeHtml(etf.index) : ''}</div>
       <div>IOPV ${numbers(etf.iopv)} · 折溢价 ${numbers(etf.premium, '%')} · 买卖价差 ${numbers(etf.spreadBps, ' bp')}</div>
-      <div class="text-faint">${escapeHtml(etf.index)} ${escapeHtml(etf.valuationTime)}</div>
-      ${etf.unitNav ? `<div>单位净值 ${numbers(etf.unitNav)} · 净值折溢价 ${numbers(etf.navPremium, '%')} · ${escapeHtml(etf.navDate || etf.unitNavDate || '—')}</div>` : ''}
+      ${iopvProvenance ? `<div class="text-faint">IOPV 来源与时间 ${iopvProvenance}</div>` : ''}
+      <div>单位净值 ${numbers(etf.unitNav)} · ${navProvenance || '—'}</div>
+      <div>净值折溢价 ${numbers(etf.navPremium, '%')}${crossDatePremium ? ' · 市场价日期 ' + escapeHtml(marketDate) : ''}</div>
     </div>`;
   }
   if (details) {
@@ -553,7 +563,9 @@ function renderValuationDetail(h, m) {
     <div class="p-3 rounded-lg border border-hair space-y-2">
       <div class="font-semibold">${quoteLabel(m.quote)}</div>
       <div class="text-muted">${provenance}</div>
-      <div class="text-muted">${h.channel === '场内' ? '确认收盘价日期' : '确认净值日期'} ${escapeHtml(m.record?.confirmed_nav_date || m.record?.confirmed?.date || '—')}</div>
+      <div class="text-muted">${confirmsClose ? '确认收盘价日期' : h.channel === '场内' && !etf ? '确认估值日期' : '确认净值日期'} ${escapeHtml(confirmedDate || '—')}</div>
+      ${missingMarket ? '<div class="text-muted">场内行情缺失</div>' : ''}
+      ${etf && !confirmedDate ? '<div class="text-muted">暂无有日期的单位净值</div>' : ''}
     </div>
     ${extra}
   </div>`;
@@ -726,16 +738,9 @@ function renderHoldingsTable(summary) {
     } else {
       const isExpanded = state.expandedGroups.has(underlying);
       const underlyingName = state.valuations[items[0].id]?.underlying || items[0].underlying || items[0].name;
-      let gVal = 0, gCost = 0, gDaily = 0;
-      items.forEach(h => {
-        const m = getHoldingMetrics(h);
-        gVal += m.value;
-        gCost += m.cost;
-        gDaily += m.dailyPnl;
-      });
-      const gTotalPnl = gVal - gCost;
-      const gTotalPct = gCost > 0 ? (gTotalPnl / gCost) * 100 : 0;
-      const gDailyPct = (gVal - gDaily) > 0 ? (gDaily / (gVal - gDaily)) * 100 : NaN;
+      const group = getPortfolioSummary(items);
+      const { totalValue: gVal, totalCost: gCost, totalPnl: gTotalPnl, totalPct: gTotalPct,
+        dailyPnl: gDaily, dailyPct: gDailyPct, covered, comparable, holdings } = group;
       const gWeight = summary.totalValue > 0 ? (gVal / summary.totalValue) * 100 : NaN;
 
       html += `
@@ -755,15 +760,19 @@ function renderHoldingsTable(summary) {
           <td class="py-3 px-2 text-right">
             <div class="mono font-semibold">${fmtMoney(gVal)}</div>
             <div class="mono text-[11px] text-faint">${fmtPct(gWeight, false)}</div>
+            ${covered < holdings ? `<div class="text-[11px] text-faint">估值覆盖 ${covered}/${holdings}</div>` : ''}
           </td>
           <td class="py-3 px-2 text-right text-faint mono">—</td>
           <td class="py-3 px-2 text-right">
             <div class="mono font-medium ${signClass(gDaily)}">${fmtMoney(gDaily, true)}</div>
             <div class="mono text-[11px] ${signClass(gDailyPct)}">${fmtPct(gDailyPct)}</div>
+            ${comparable < holdings ? `<div class="text-[11px] text-faint">可比较 ${comparable}/${holdings}</div>` : ''}
           </td>
           <td class="py-3 px-2 text-right">
             <div class="mono font-medium ${signClass(gTotalPnl)}">${fmtMoney(gTotalPnl, true)}</div>
             <div class="mono text-[11px] ${signClass(gTotalPct)}">${fmtPct(gTotalPct)}</div>
+            ${covered < holdings ? `<div class="text-[11px] text-faint">收益覆盖 ${covered}/${holdings}</div>` : ''}
+            <div class="text-[11px] text-faint">总持仓成本 ${fmtMoney(gCost)}</div>
           </td>
           <td class="py-3 pl-2 pr-4 text-right text-[11px] text-faint">${isExpanded ? '收起' : '展开'}</td>
         </tr>

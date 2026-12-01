@@ -1,0 +1,117 @@
+const assert = require('node:assert/strict');
+const { readFileSync } = require('node:fs');
+const { join } = require('node:path');
+const { test } = require('node:test');
+const { createContext, runInContext } = require('node:vm');
+
+const source = readFileSync(join(__dirname, '../static/portfolio/cockpit.js'), 'utf8');
+
+function cockpit() {
+  const nodes = new Map();
+  const document = {
+    addEventListener() {},
+    getElementById(id) {
+      if (!nodes.has(id)) nodes.set(id, {});
+      return nodes.get(id);
+    }
+  };
+  const context = createContext({
+    document,
+    portfolioApi: { call: () => new Promise(() => {}) },
+    setInterval() {}
+  });
+  runInContext(source, context);
+  return code => runInContext(code, context);
+}
+
+test('merged holdings use separate valuation and daily coverage', () => {
+  const run = cockpit();
+  run(`
+    state.holdings = [
+      { id: 'live', shares: 10, avgCost: 3.01, totalCost: 30 },
+      { id: 'fallback', shares: 5, avgCost: 8 },
+      { id: 'missing', shares: 7, avgCost: 2 }
+    ].map(h => ({ channel: '场内', assetClass: '股票', underlying: '同一标的', ...h }));
+    state.valuations = {
+      live: { intraday: { price: 5, previous: 4, date: '2026-12-01' } },
+      fallback: { intraday: { price: 10, previous: 9, date: '2026-11-30', fallback: true } }
+    };
+    const summary = getPortfolioSummary();
+    renderHoldingsTable(summary);
+    renderKpis(summary);
+  `);
+  const merged = run("document.getElementById('holdings-tbody').innerHTML");
+  assert.match(merged, /¥100\.00/);
+  assert.match(merged, /估值覆盖 2\/3/);
+  assert.match(merged, /收益覆盖 2\/3/);
+  assert.match(merged, /可比较 1\/3/);
+  assert.match(merged, /总持仓成本 ¥84\.00/);
+  assert.match(merged, /\+¥30\.00/);
+  assert.match(merged, /\+42\.86%/);
+  assert.match(merged, /\+¥10\.00/);
+  assert.match(merged, /\+25\.00%/);
+  assert.match(merged, /text-faint mono">—<\/td>/);
+  const kpis = run("document.getElementById('kpi-strip').innerHTML");
+  assert.match(kpis, /估值覆盖 2\/3 · 2026-11-30 至 2026-12-01/);
+  assert.match(kpis, /可比较 1\/3<\/span>\s*<span class="mono">2026-12-01/);
+
+  run('state.valuations = {}; renderHoldingsTable(getPortfolioSummary());');
+  const unpriced = run("document.getElementById('holdings-tbody').innerHTML");
+  assert.match(unpriced, /估值覆盖 0\/3/);
+  assert.match(unpriced, /可比较 0\/3/);
+  assert.match(unpriced, /总持仓成本 ¥84\.00/);
+  assert.doesNotMatch(unpriced, /NaN|¥0\.00|0\.00%/);
+
+  run(`
+    state.valuations = Object.fromEntries(state.holdings.map(h =>
+      [h.id, { intraday: { price: 5, previous: 5, date: '2026-12-01' } }]));
+    renderHoldingsTable(getPortfolioSummary());
+  `);
+  const complete = run("document.getElementById('holdings-tbody').innerHTML");
+  assert.doesNotMatch(complete, /估值覆盖|收益覆盖|可比较/);
+  assert.match(complete, /¥0\.00/);
+});
+
+test('listed fund details distinguish NAV dates, IOPV times and cross-date market prices', () => {
+  const run = cockpit();
+  const detail = run(`
+    const holding = { id: 'fund', channel: '场内', shares: 1, avgCost: 1 };
+    state.valuationBasis = 'confirmed';
+    state.valuations.fund = {
+      confirmed: { price: 1.2, date: '2026-11-30', method: 'nav', freshness: 'confirmed' },
+      confirmed_nav_date: '2026-11-30',
+      intraday: { price: 1.24, date: '2026-12-01', method: 'market' },
+      etfMeta: {
+        iopv: 1.23, source: '腾讯 IOPV', valuationTime: '2026-12-01 09:59:00+08:00',
+        unitNav: 1.2, unitNavSource: '天天基金单位净值', unitNavDate: '2026-11-30', navPremium: 3.33
+      }
+    };
+    renderValuationDetail(holding, getHoldingMetrics(holding));
+  `);
+  assert.match(detail, /确认净值日期 2026-11-30/);
+  assert.match(detail, /单位净值 1\.2 · 天天基金单位净值 · 2026-11-30/);
+  assert.match(detail, /IOPV 来源与时间 腾讯 IOPV · 2026-12-01 09:59:00\+08:00/);
+  assert.match(detail, /净值折溢价 3\.33% · 市场价日期 2026-12-01/);
+
+  const fallback = run(`
+    state.valuationBasis = 'intraday';
+    state.valuations.fund = {
+      intraday: { price: 1.24, date: '2026-11-30', method: 'close', fallback: true },
+      confirmed: null, etfMeta: {}
+    };
+    renderValuationDetail(holding, getHoldingMetrics(holding));
+  `);
+  assert.match(fallback, /确认收盘价 · 回退 · 2026-11-30/);
+  assert.match(fallback, /场内行情缺失/);
+  assert.match(fallback, /确认净值日期 —/);
+  assert.match(fallback, /暂无有日期的单位净值/);
+
+  const stock = run(`
+    state.valuationBasis = 'confirmed';
+    state.valuations.fund = {
+      confirmed: { price: 6, date: '2026-12-01', method: 'close' }, etfMeta: null
+    };
+    renderValuationDetail(holding, getHoldingMetrics(holding));
+  `);
+  assert.match(stock, /确认收盘价日期 2026-12-01/);
+});

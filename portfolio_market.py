@@ -399,12 +399,23 @@ def valuations(holdings, *, get_quotes, http_get, db_path, now=None, special_est
                 }
             if market:
                 intraday = {**market, "freshness": "realtime", "stale": _stale_stamp(market, stale_market, now)}
+            close = None
             if rows:
                 day, price = rows[-1]
                 previous = rows[-2][1] if len(rows) > 1 else None
-                confirmed = _quote(price, previous, day, f"{day} 15:00:00+08:00",
-                                   history_rows["source"], "close", freshness="confirmed",
-                                   stale=stale_history or day < _expected_close(now))
+                close = _quote(price, previous, day, f"{day} 15:00:00+08:00",
+                               history_rows["source"], "close", freshness="confirmed",
+                               stale=stale_history or day < _expected_close(now))
+            if is_fund:
+                if unit_nav:
+                    qdii = qdii or unit_nav.get("qdii", False)
+                    freshness, lag = _fresh_nav(unit_nav, qdii, now)
+                    confirmed = {**unit_nav, "freshness": freshness,
+                                 "stale": stale_unit_nav or (lag and not qdii)}
+            else:
+                confirmed = close
+            if not intraday and close:
+                intraday = {**close, "previous": None, "fallback": True, "incomplete": True}
         else:
             code = str(holding.get("code"))
             nav, stale_nav = resolve("nav", code)
@@ -434,7 +445,7 @@ def valuations(holdings, *, get_quotes, http_get, db_path, now=None, special_est
         if not intraday and confirmed:
             intraday = {**confirmed, "previous": None, "fallback": True, "incomplete": True}
         result[key] = {"intraday": intraday, "confirmed": confirmed,
-                       "confirmed_nav_date": confirmed["date"] if confirmed and not listed else None,
+                       "confirmed_nav_date": confirmed["date"] if confirmed and confirmed["method"] == "nav" else None,
                        "etfMeta": meta, "qdii": qdii, "estimateDetails": details,
                        "underlyingId": group.get("key"), "underlying": group.get("index")}
     return {"valuations": result}
