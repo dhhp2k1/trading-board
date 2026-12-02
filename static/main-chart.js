@@ -2,6 +2,12 @@ const PRICE_PANE = "candle_pane";
 const CHART_FONT = "Cascadia Mono, Consolas, Microsoft YaHei UI";
 const PRICE_TYPES = { candle: "candle_solid", hollow: "candle_up_stroke", bar: "ohlc", line: "area" };
 
+function clearMainChart(chart) {
+  for (const id of ["boardIopv", "boardPrevClose", EVENT_OVERLAY_ID]) chart.removeOverlay({ id });
+  for (const name of ["BoardIopvRange", "BoardAverage", "MA"]) chart.removeIndicator(PRICE_PANE, name);
+  chart.applyNewData([], false);
+}
+
 function chartTimestamp(time) {
   return typeof time === "number" ? time * 1000 : Date.parse(time + "T00:00:00Z");
 }

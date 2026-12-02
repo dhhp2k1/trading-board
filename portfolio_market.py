@@ -465,6 +465,17 @@ def valuations(holdings, *, get_quotes, http_get, db_path, now=None, special_est
                                       (stale_market if market else stale_history) or stale_nav, now)
         if not intraday and confirmed:
             intraday = {**confirmed, "previous": None, "fallback": True, "incomplete": True}
+        if confirmed and confirmed["method"] == "close" and len(rows) > 1:
+            confirmed = {**confirmed, "previousDate": rows[-2][0]}
+        if confirmed and confirmed["method"] == "nav":
+            history = confirmed.get("navHistory", [])
+            if len(history) > 1:
+                confirmed = {**confirmed, "previousDate": history[-2][0]}
+        if intraday and intraday["method"] == "market":
+            prior = next(((day, price) for day, price in reversed(rows)
+                          if day < intraday["date"]), None)
+            if prior and prior[1] == intraday["previous"]:
+                intraday = {**intraday, "previousDate": prior[0]}
         result[key] = {"intraday": intraday, "confirmed": confirmed,
                        "confirmed_nav_date": confirmed["date"] if confirmed and confirmed["method"] == "nav" else None,
                        "etfMeta": meta, "qdii": qdii, "estimateDetails": details,

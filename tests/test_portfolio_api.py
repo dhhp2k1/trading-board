@@ -1,11 +1,13 @@
 import io
 import json
+from datetime import datetime
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase
 from unittest.mock import patch
 
 from portfolio_ledger import Ledger
+from portfolio_market import BJ
 from server import Handler, PORT
 
 
@@ -78,16 +80,112 @@ class PortfolioApiTests(TestCase):
                 self.assertEqual(status, 200)
                 confirmed = result["valuations"]["fund"]["confirmed"]
                 self.assertEqual(confirmed["navHistory"], [["2026-11-26", 1.2], ["2026-11-27", 1.25]])
+
+            status, result = self.call("GET", "/api/portfolio/snapshot")
+            self.assertEqual(status, 200)
+            fund = result["valuations"]["fund"]
+            self.assertEqual(fund["confirmed_nav_date"], "2026-11-27")
+            self.assertEqual(fund["confirmed"]["periodStartDate"], "2026-11-26")
+            self.assertEqual(fund["confirmed"]["periodPnl"], .5)
+            self.assertAlmostEqual(fund["confirmed"]["changePct"], (1.25 / 1.2 - 1) * 100)
+            self.assertTrue(fund["intraday"]["fallback"])
+            self.assertIsNone(fund["intraday"]["changePct"])
             self.assertEqual(fetch.call_count, 2)
 
     def test_foreign_origins_cannot_read_or_write(self):
         for method, resource, payload in (
             ("GET", "/api/portfolio", None),
+            ("GET", "/api/portfolio/snapshot", None),
             ("POST", "/api/portfolio/preferences", {"theme": "dark"}),
         ):
             status, _ = self.call(method, resource, payload, origin="https://example.com")
             self.assertEqual(status, 403)
         self.assertFalse(self.ledger.path.exists())
+
+    def buy(self, identifier, date, shares, price=1):
+        return self.ledger.mutate("transactions", {
+            "asset": {"id": identifier, "code": identifier, "channel": "场外"},
+            "date": date, "side": "buy", "shares": shares, "price": price,
+        })
+
+    def test_market_change_survives_missing_dated_close_history(self):
+        self.ledger.mutate("transactions", {
+            "asset": {"id": "stock", "symbol": "sh600000", "channel": "场内"},
+            "date": "2026-11-30", "side": "buy", "shares": 100, "price": 10,
+        })
+        quote = {"price": 10.25, "prevClose": 10, "open": 10,
+                 "time": "2026-12-01 09:59:00", "source": "腾讯"}
+        with (
+            patch("portfolio_api.datetime") as clock,
+            patch("server.get_quotes", return_value={"sh600000": quote}),
+            patch("server.http_get", return_value="{}"),
+        ):
+            clock.now.return_value = datetime(2026, 12, 1, 10, tzinfo=BJ)
+            status, result = self.call("GET", "/api/portfolio/snapshot")
+        self.assertEqual(status, 200)
+        market = result["valuations"]["stock"]["intraday"]
+        self.assertEqual(market["method"], "market")
+        self.assertEqual(market["changePct"], 2.5)
+        self.assertIsNone(market["periodStartDate"])
+        self.assertFalse(market["periodComparable"])
+        self.assertIsNone(market["periodPnl"])
+        self.assertEqual(result["summary"]["intraday"]["periodComparable"], 0)
+
+    def test_snapshot_keeps_captured_revision_during_market_fetch(self):
+        self.buy("000001", "2026-11-25", 10)
+        self.buy("000001", "2026-11-27", 5, 1.1)
+        self.ledger.mutate("transactions", {
+            "holdingId": "000001", "date": "2026-11-27", "side": "sell",
+            "shares": 2, "price": 1.15, "fee": .1,
+        })
+
+        def fetch(holdings, **kwargs):
+            self.assertEqual(holdings[0]["shares"], 13)
+            self.buy("000001", "2026-11-27", 5)
+            return {"valuations": {"000001": {"confirmed": {
+                "method": "nav", "date": "2026-11-27", "price": 1.2,
+                "previousDate": "2026-11-26", "previous": 1,
+            }}}}
+
+        with patch("portfolio_market.valuations", side_effect=fetch):
+            status, result = self.call("GET", "/api/portfolio/snapshot")
+        self.assertEqual(status, 200)
+        self.assertEqual(result["revision"], 3)
+        self.assertEqual(self.ledger.snapshot()["revision"], 4)
+        self.assertEqual(result["holdings"][0]["shares"], 13)
+        self.assertEqual(datetime.fromisoformat(result["valuedAt"]).tzinfo, BJ)
+        point = result["valuations"]["000001"]["confirmed"]
+        self.assertEqual(point["marketValue"], 15.6)
+        self.assertEqual(point["changePct"], 20)
+        self.assertEqual(point["periodPnl"], 2.3)
+        self.assertTrue(point["periodComparable"])
+
+    def test_snapshot_reports_separate_periods_and_fallback_coverage(self):
+        for code in ("000001", "000002", "000003"):
+            self.buy(code, "2026-11-24", 10)
+
+        def confirmed(start, end):
+            return {"method": "nav", "date": end, "price": 1.1,
+                    "previousDate": start, "previous": 1}
+
+        first = confirmed("2026-11-26", "2026-11-27")
+        second = confirmed("2026-11-25", "2026-11-26")
+        valuations = {
+            "000001": {"confirmed": first, "intraday": {**first, "fallback": True}},
+            "000002": {"confirmed": second, "intraday": None},
+            "000003": {"confirmed": None, "intraday": None},
+        }
+        with patch("portfolio_market.valuations", return_value={"valuations": valuations}):
+            status, result = self.call("GET", "/api/portfolio/snapshot")
+        self.assertEqual(status, 200)
+        summary = result["summary"]
+        self.assertEqual(summary["confirmed"]["marketValue"], 22)
+        self.assertIsNone(summary["confirmed"]["periodPnl"])
+        self.assertEqual([period["pnl"] for period in summary["confirmed"]["periods"]], [1, 1])
+        self.assertEqual(summary["confirmed"]["coverage"]["missingIds"], ["000003"])
+        self.assertEqual(summary["intraday"]["coverage"]["fallbackIds"], ["000001"])
+        self.assertEqual(summary["intraday"]["periodComparable"], 0)
+        self.assertIsNone(result["valuations"]["000001"]["intraday"]["changePct"])
 
     def test_unexpected_import_error_is_returned_instead_of_masked(self):
         with patch("portfolio_api.write", side_effect=RuntimeError("specific import failure")):

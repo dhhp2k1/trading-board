@@ -6,7 +6,7 @@ const { createContext, runInContext } = require('node:vm');
 
 const source = readFileSync(join(__dirname, '../static/portfolio/cockpit.js'), 'utf8');
 
-function cockpit(search = '') {
+function cockpit(search = '', { hidden = false, call = () => new Promise(() => {}) } = {}) {
   const nodes = new Map();
   const messages = [];
   const listeners = {};
@@ -14,6 +14,7 @@ function cockpit(search = '') {
   const parent = { postMessage: (data, target) => messages.push({ data, target }) };
   const window = { parent, location: { origin, search }, addEventListener: (name, cb) => { listeners[name] = cb; } };
   const document = {
+    hidden,
     documentElement: { dataset: {} },
     addEventListener() {},
     getElementById(id) {
@@ -25,13 +26,14 @@ function cockpit(search = '') {
     document,
     window,
     URLSearchParams,
-    portfolioApi: { call: () => new Promise(() => {}) },
-    setInterval() {}
+    portfolioApi: { call },
+    setInterval(callback) { listeners.tick = callback; }
   });
   runInContext(source, context);
   const run = code => runInContext(code, context);
   run.messages = messages;
   run.receive = (data, overrides = {}) => listeners.message({ data, origin, source: parent, ...overrides });
+  run.tick = () => listeners.tick();
   return run;
 }
 
@@ -68,6 +70,8 @@ test('embedded portfolio reports independently scoped amounts, coverage, sort fi
   assert.equal(summary.positions[1].navHistory, undefined);
   assert.equal(summary.positions[0].dailyPnl, 10);
   assert.equal(summary.positions[1].dailyPnl, null);
+  assert.equal(summary.positions[0].changePct, 50);
+  assert.equal(summary.positions[1].changePct, null);
   assert.equal(run.messages.at(-1).target, 'http://127.0.0.1:8765');
   assert.match(run("document.getElementById('holdings-tbody').innerHTML"), /看图/);
   run("selectPortfolioHolding('a')");
@@ -89,6 +93,7 @@ test('embedded portfolio reports independently scoped amounts, coverage, sort fi
   assert.equal(privateSummary.value, null);
   assert.equal(privateSummary.dailyPnl, null);
   assert.equal(privateSummary.positions[0].weight, null);
+  assert.equal(privateSummary.positions[0].changePct, 50);
   assert.deepEqual(privateSummary.positions[0].navHistory, [['2026-11-30', 3]]);
   run('togglePrivacy()');
   assert.deepEqual(latest(), { type: 'portfolio-settings', privacy: false });
@@ -124,7 +129,7 @@ test('embedded boot masks amounts while loading and defaults to ledger privacy',
   ]);
   run.receive({ type: 'portfolio-settings', color: 'intl' });
   assert.equal(summaries().at(-1).value, null);
-  run('useSnapshot({ ...initialLedger, preferences: { privacy: true } }, true); renderAll();');
+  run('useSnapshot({ ...initialLedger, valuations: state.valuations, preferences: { privacy: true } }, true); renderAll();');
   assert.equal(summaries().at(-1).value, null);
   run.receive({ type: 'portfolio-settings', privacy: false });
   assert.equal(summaries().at(-1).value, 50);
@@ -141,25 +146,156 @@ test('an explicit parent privacy override received before the ledger is applied 
   assert.equal(run('state.privacy'), false);
 });
 
-test('replacing a ledger discards old valuation responses even when a holding ID is reused', async () => {
-  const run = cockpit('?embed=1');
-  await run(`
+test('a write only publishes a complete snapshot and rejects earlier reads with a reused holding ID', async () => {
+  const run = cockpit('?embed=1&privacy=0');
+  run(`
     const requests = [];
     const makeHolding = name => ({ id: 'same', code: '510300', name, channel: '场内', shares: 5, avgCost: 1 });
-    state.ready = true;
-    state.holdings = [makeHolding('旧标的')];
-    state.valuations = { same: { intraday: { price: 4 } } };
-    portfolioApi.call = path => path === '/import' ? Promise.resolve({ holdings: [makeHolding('新标的')] })
-      : new Promise(resolve => requests.push(resolve));
+    const snapshot = (revision, name, price) => ({
+      revision, valuedAt: '2026-12-02T10:00:00+08:00',
+      holdings: [makeHolding(name)],
+      valuations: { same: { intraday: { price }, confirmed: { price: 3 } } }
+    });
+    useSnapshot(snapshot(1, '旧标的', 4), true);
+    renderAll();
+    snapshotRequest = null;
+    portfolioApi.call = path => {
+      if (path === '/import') return Promise.resolve({ revision: 2, holdings: [makeHolding('新标的')] });
+      if (path === '/snapshot') return new Promise(resolve => requests.push(resolve));
+      if (path === '/preferences') return new Promise(() => {});
+      throw new Error('unexpected route ' + path);
+    };
     const oldRefresh = refreshValuations();
-    persist('import', {});
+    const write = persist('import', {});
   `);
+  await Promise.resolve();
   assert.equal(run('requests.length'), 2);
-  assert.equal(run('getPortfolioSummary().covered'), 0);
-  await run(`requests[0]({ valuations: { same: { intraday: { price: 4 } } } }); oldRefresh;`);
-  assert.equal(run('getPortfolioSummary().covered'), 0);
-  await run(`requests[1]({ valuations: { same: { intraday: { price: 2 } } } }); Promise.resolve();`);
-  assert.equal(run('getPortfolioSummary().totalValue'), 10);
+  const latest = () => run.messages.filter(({ data }) => data.type === 'portfolio-summary').at(-1).data;
+  await run(`requests[0](snapshot(1, '过时标的', 5)); oldRefresh;`);
+  assert.equal(latest().revision, 1);
+  assert.equal(latest().positions[0].name, '旧标的');
+  assert.equal(latest().value, 20);
+  assert.equal(run("document.getElementById('refresh-valuations').disabled"), true);
+  await run(`
+    setValuationBasis('confirmed');
+    requests[1]({ ...snapshot(2, '新标的', 2), preferences: { valuationBasis: 'intraday' } });
+    write;
+  `);
+  assert.equal(latest().revision, 2);
+  assert.equal(latest().positions[0].name, '新标的');
+  assert.equal(latest().basis, 'confirmed');
+  assert.equal(latest().value, 15);
+});
+
+test('a hidden iframe reads once, uses server periods and switches basis without fetching separate quotes', async () => {
+  const dates = ['2026-11-27', '2026-11-30', '2026-12-01'];
+  const valuedAt = '2026-12-02T10:00:00.000+08:00';
+  const holding = (id) => ({ id, code: id, name: id, channel: '场内', shares: 5, avgCost: 1.6, totalCost: 8 });
+  const comparable = (start, end, pnl) => ({
+    price: 2, previous: 1, date: end, marketValue: 10, changePct: 100,
+    periodPnl: pnl, periodStartValue: 5, periodStartDate: start, periodEndDate: end, periodComparable: true
+  });
+  const periods = [
+    { startDate: dates[0], endDate: dates[1], count: 1, pnl: 2 },
+    { startDate: dates[1], endDate: dates[2], count: 1, pnl: 3 }
+  ];
+  const coverage = { covered: 2, total: 2, coveredCost: 16, totalCost: 16, fallbackIds: [], dates: dates.slice(1) };
+  const response = {
+    revision: 7, valuedAt, holdings: [holding('a'), holding('b')],
+    valuations: {
+      a: { intraday: comparable(...dates.slice(0, 2), 2), confirmed: comparable(...dates.slice(1), 4) },
+      b: { intraday: comparable(...dates.slice(1), 3),
+        confirmed: { price: 2, date: dates[2], marketValue: 10, periodComparable: false, periodReason: 'fallback' } }
+    },
+    summary: {
+      intraday: { marketValue: 20, coverage, periodComparable: 2, periodPnl: null, periods },
+      confirmed: { marketValue: 20, coverage: { ...coverage, dates: dates.slice(2), fallbackIds: ['b'] },
+        periodComparable: 1, periodPnl: 4, periods: [{ ...periods[1], pnl: 4 }] }
+    }
+  };
+  const requests = [];
+  const run = cockpit('?embed=1&privacy=0', { hidden: true, call: path => {
+    return new Promise(resolve => requests.push({ path, resolve }));
+  } });
+  run.tick();
+  assert.deepEqual(requests.map(({ path }) => path), ['/snapshot']);
+  requests[0].resolve(response);
+  await run('snapshotRequest.promise');
+  const latest = () => JSON.parse(JSON.stringify(run.messages.at(-1).data));
+  assert.equal(latest().valuedAt, valuedAt);
+  assert.equal(latest().revision, 7);
+  assert.equal(latest().period, '多个可比期间');
+  assert.equal(latest().valuationPeriod, '2026-11-30 至 2026-12-01');
+  assert.equal(latest().dailyPnl, null);
+  assert.deepEqual(latest().periods, periods);
+  assert.deepEqual(latest().positions.map(row => [row.changePct, row.dailyPnl]), [[100, 2], [100, 3]]);
+  assert.match(run("document.getElementById('kpi-strip').innerHTML"), /估值覆盖 2\/2.*估值日期 2026-11-30 至 2026-12-01/);
+  assert.match(run("document.getElementById('kpi-strip').innerHTML"), /可比较 2\/2/);
+  assert.match(run("document.getElementById('portfolio-status').textContent"), /估值覆盖 2\/2.*估值日期 2026-11-30 至 2026-12-01.*可比较 2\/2/);
+
+  run.tick();
+  run("setValuationBasis('confirmed')");
+  assert.equal(latest().dailyPnl, 4);
+  assert.equal(latest().dailyPct, 80);
+  assert.equal(latest().comparable, 1);
+  assert.equal(latest().fallbackCount, 1);
+  assert.equal(latest().positions[1].changePct, null);
+  await Promise.resolve();
+  assert.deepEqual(requests.map(({ path }) => path), ['/snapshot', '/snapshot', '/preferences']);
+  requests[1].resolve(response);
+  await run('snapshotRequest.promise');
+  assert.equal(latest().basis, 'confirmed');
+  run.receive({ type: 'portfolio-active-holding', id: 'b' });
+  assert.match(run("document.getElementById('holdings-tbody').innerHTML"), /aria-current="true"/);
+});
+
+test('standalone boots a snapshot and preserves the last complete result on a stale refresh', async () => {
+  const run = cockpit('', { call: async () => ({
+    holdings: [], valuations: {}, revision: 3, valuedAt: '2026-12-02T11:00:00+08:00',
+    preferences: { valuationBasis: 'confirmed' }
+  }) });
+  await run('snapshotRequest.promise');
+  assert.equal(run('state.valuationBasis'), 'confirmed');
+  assert.equal(run('state.revision'), 3);
+  await run(`
+    portfolioApi.call = async () => ({ holdings: [], valuations: {}, revision: 2, valuedAt: '2026-12-02T11:00:00+08:00' });
+    refreshValuations();
+  `);
+  assert.equal(run('state.revision'), 3);
+  assert.match(run('state.valuationError'), /修订过旧/);
+  assert.deepEqual(run.messages, []);
+});
+
+test('an acknowledged write with a failed refresh retains the coherent snapshot and recovers on retry', async () => {
+  const run = cockpit('?embed=1&privacy=0');
+  await run(`
+    const routes = [];
+    const snapshot = (revision, shares) => ({
+      revision, valuedAt: '2026-12-02T10:00:00+08:00',
+      holdings: [{ id: 'a', shares, avgCost: 1 }],
+      valuations: { a: { intraday: { price: 4 } } }
+    });
+    useSnapshot(snapshot(1, 5), true);
+    renderAll();
+    let reads = 0;
+    portfolioApi.call = async path => {
+      routes.push(path);
+      if (path === '/transactions') return { revision: 2, holdings: snapshot(2, 10).holdings };
+      if (++reads === 1) throw new Error('market offline');
+      return snapshot(2, 10);
+    };
+    persist('transactions', {});
+  `);
+  const latest = () => run.messages.filter(({ data }) => data.type === 'portfolio-summary').at(-1).data;
+  assert.equal(latest().revision, 1);
+  assert.equal(latest().value, 20);
+  assert.match(latest().error, /market offline/);
+  run.tick();
+  await run('snapshotRequest.promise');
+  assert.equal(latest().revision, 2);
+  assert.equal(latest().value, 40);
+  assert.equal(latest().error, '');
+  assert.equal(run('JSON.stringify(routes)'), '["/transactions","/snapshot","/snapshot"]');
 });
 
 test('a slow import preview cannot overwrite the most recently selected file', async () => {
@@ -236,7 +372,7 @@ test('merged holdings use separate valuation and daily coverage', () => {
   assert.match(merged, /\+¥10\.00/);
   assert.match(merged, /text-faint mono">—<\/td>/);
   const kpis = run("document.getElementById('kpi-strip').innerHTML");
-  assert.match(kpis, /估值覆盖 2\/3 · 2026-11-30 至 2026-12-01/);
+  assert.match(kpis, /估值覆盖 2\/3 · 估值日期 2026-11-30 至 2026-12-01/);
   assert.match(kpis, /可比较 1\/3<\/span>\s*<span class="mono">2026-12-01/);
 
   run('state.valuations = {}; renderHoldingsTable(getPortfolioSummary());');
@@ -300,37 +436,72 @@ test('listed fund details distinguish NAV dates, IOPV times and cross-date marke
   assert.match(stock, /确认收盘价日期 2026-12-01/);
 });
 
-test('018147 separates observed contributions from confirmed-NAV market value', () => {
-  const run = cockpit();
-  const detail = run(`
-    const holding = { id: 'fund', code: '018147', channel: '场外', shares: 10, avgCost: 1 };
-    state.valuations.fund = {
-      confirmed_nav_date: '2026-11-30',
-      intraday: { price: 1.2, date: '2026-11-30', method: 'nav', fallback: true },
-      estimateDetails: {
-        partial: true, observedAt: '2026-12-01T07:01:08+00:00', overnightStatus: 'overnight',
-        price: 1.25, coverage: 0.1, baselinePrice: 1.2, baselineDate: '2026-11-30',
-        contributions: [{
-          symbol: 'TSM', kind: 'asset', weight: 0.1, contribution: 0.005,
-          source: 'Alpaca 夜盘指示性报价', timestamp: '2026-12-01T07:01:03+00:00',
-          fxTimestamp: '2026-12-01T07:01:05+00:00'
-        }, {
-          symbol: 'SOXZ26.CME', kind: 'futures', weight: 0.0724, contribution: 0.001,
-          source: '雅虎行情', timestamp: '2026-12-01T07:01:00+00:00',
-          baselineSource: 'Yahoo 小时收盘价替代基准', baselineTimestamp: '2026-11-27T17:30:00+00:00'
-        }]
+test('018147 snapshot keeps partial reference coverage and contributions when the period is incomparable', async () => {
+  const navDate = '2026-11-30';
+  const confirmed = { price: 1.2, date: navDate, method: 'nav', freshness: 'qdii_lag' };
+  const snapshot = {
+    revision: 4, valuedAt: '2026-12-01T15:01:08.000+08:00',
+    holdings: [{ id: 'fund', code: '018147', name: '建信新兴市场混合 C', channel: '场外', shares: 10, avgCost: 1, totalCost: 10 }],
+    valuations: {
+      fund: {
+        confirmed, confirmed_nav_date: navDate,
+        intraday: {
+          ...confirmed, previous: null, fallback: true, incomplete: true, marketValue: 12,
+          periodComparable: false, periodReason: 'fallback', periodPnl: null, changePct: null,
+          periodStartValue: null, periodStartDate: null, periodEndDate: navDate
+        },
+        estimateDetails: {
+          partial: true, observedAt: '2026-12-01T07:01:08+00:00', overnightStatus: 'overnight',
+          reportDate: '2026-09-30', price: 1.2072, coverage: 0.0977, baselinePrice: 1.2, baselineDate: navDate,
+          contributions: [{
+            symbol: 'TSM', kind: 'asset', weight: 0.0977, contribution: 0.005,
+            source: 'Alpaca 夜盘指示性报价', timestamp: '2026-12-01T07:01:03+00:00',
+            fxTimestamp: '2026-12-01T07:01:05+00:00'
+          }, {
+            symbol: 'SOXZ26.CME', kind: 'futures', weight: 0.0724, contribution: 0.001,
+            source: '雅虎行情', timestamp: '2026-12-01T07:01:00+00:00',
+            baselineSource: 'Yahoo 小时收盘价替代基准', baselineTimestamp: '2026-11-27T17:30:00+00:00'
+          }]
+        }
       }
-    };
+    },
+    summary: {
+      intraday: {
+        marketValue: 12, periodComparable: 0, periodPnl: null, periods: [],
+        coverage: { covered: 1, total: 1, coveredCost: 10, totalCost: 10, missingIds: [], fallbackIds: ['fund'], dates: [navDate] }
+      }
+    }
+  };
+  const run = cockpit('?embed=1&privacy=0', { call: async path => {
+    assert.equal(path, '/snapshot');
+    return snapshot;
+  } });
+  assert.equal(await run('snapshotRequest.promise'), true);
+  const row = run("document.getElementById('holdings-tbody').innerHTML");
+  assert.match(row, /市值按确认净值 <span class="mono">1\.2000/);
+  assert.match(row, /盘中参考净值 <span class="mono">1\.2072/);
+  assert.match(row, /季报资产覆盖 9\.77%/);
+  assert.match(row, /夜盘计入 1 项/);
+  const summary = run.messages.at(-1).data;
+  assert.equal(summary.value, 12);
+  assert.equal(summary.comparable, 0);
+  assert.equal(summary.dailyPnl, null);
+  assert.equal(summary.positions[0].comparable, false);
+  assert.equal(summary.positions[0].dailyPnl, null);
+  assert.equal(summary.positions[0].changePct, null);
+
+  const detail = run(`
+    const [holding] = state.holdings;
     const metrics = getHoldingMetrics(holding);
     renderValuationDetail(holding, metrics);
   `);
-  assert.equal(run('metrics.value'), 12);
   assert.match(detail, /估算更新 2026-12-01 15:01:08（北京时间） · Alpaca 夜盘指示性报价可用/);
-  assert.match(detail, /部分贡献对应净值 1\.2500/);
+  assert.match(detail, /部分贡献对应净值 1\.2072/);
   assert.match(detail, /组合按已确认净值计价/);
   assert.match(detail, /Alpaca 夜盘指示性报价 2026-12-01T07:01:03\+00:00 · 汇率 2026-12-01T07:01:05\+00:00/);
-  assert.match(detail, /权重覆盖 10\.00%/);
-  assert.match(detail, /SOXZ26\.CME · 名义敞口 7\.24%/);
+  assert.match(detail, /权重覆盖 9\.77% · 部分覆盖/);
+  assert.match(detail, /TSM · 权重 9\.77% · 贡献 \+0\.50%/);
+  assert.match(detail, /SOXZ26\.CME · 名义敞口 7\.24% · 贡献 \+0\.10%/);
   assert.match(detail, /雅虎行情 2026-12-01T07:01:00\+00:00/);
   assert.match(detail, /Yahoo 小时收盘价替代基准 · 2026-11-27T17:30:00\+00:00/);
 

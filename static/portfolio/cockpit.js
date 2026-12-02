@@ -205,6 +205,9 @@ let state = {
   editingDcaId: null,
   ledgerAddNewAsset: false,
   valuations: {},
+  snapshotSummary: {},
+  revision: null,
+  valuedAt: null,
   valuationError: '',
   ready: false,
   demo: false
@@ -222,7 +225,10 @@ let pendingWrite = false;
 let pendingImport;
 let importSequence = 0;
 let preferenceWrites = Promise.resolve();
-let valuationRequest;
+let snapshotRequest;
+let minimumRevision = 0;
+let importPreferenceOverrides = null;
+let activeTerminalHoldingId = null;
 
 function postToTerminal(data) {
   if (embed && window.parent !== window) window.parent.postMessage(data, parentOrigin);
@@ -270,7 +276,7 @@ function publishPortfolioSummary(summary) {
   const visibleAmount = amount => state.ready && !state.demo && !state.privacy && Number.isFinite(amount) ? amount : null;
   const positions = state.ready && !state.demo ? state.holdings.filter(h => h.shares > 0).map(h => {
     const { id, code, name, channel } = h;
-    const { value, totalPnl, dailyPnl, record } = getHoldingMetrics(h);
+    const { value, totalPnl, dailyPnl, dailyPct, dailyQuality, dailyDate, periodStartDate, quote, record } = getHoldingMetrics(h);
     const weight = summary.totalValue > 0 ? Math.min(100, Math.max(0, value / summary.totalValue * 100)) : NaN;
     const navHistory = channel === '场外' ? asArray(record?.confirmed?.navHistory)
       .filter(point => Array.isArray(point) && typeof point[0] === 'string'
@@ -279,6 +285,16 @@ function publishPortfolioSummary(summary) {
     return { id, code, name, channel, symbol: h.symbol, account: h.account,
       weight: visibleAmount(weight), pnl: visibleAmount(totalPnl), dailyPnl: visibleAmount(dailyPnl),
       value: visibleAmount(value), shares: visibleAmount(h.shares),
+      changePct: Number.isFinite(dailyPct) ? dailyPct : null,
+      covered: Number.isFinite(value),
+      comparable: Number.isFinite(dailyPnl),
+      period: periodStartDate || Number.isFinite(dailyPnl) ? periodLabel(periodStartDate, dailyDate) : '—',
+      periodStartDate,
+      periodEndDate: dailyDate,
+      periodReason: quote?.periodReason ?? null,
+      dailyQuality,
+      valuationDate: quote?.date ?? null,
+      fallback: quote?.fallback === true,
       nav: channel === '场外' ? record?.confirmed?.price : undefined,
       navDate: channel === '场外' ? record?.confirmed?.date : undefined,
       ...(navHistory.length ? { navHistory } : {}) };
@@ -291,8 +307,16 @@ function publishPortfolioSummary(summary) {
     covered: state.demo ? 0 : summary.covered,
     total: state.demo ? 0 : summary.holdings,
     basis: state.valuationBasis,
+    revision: state.revision,
+    valuedAt: state.valuedAt,
+    valuationPeriod: dateLabel(summary.dates),
+    fallbackCount: summary.fallbackCount,
     dailyPnl: visibleAmount(summary.dailyPnl),
-    period: dateLabel(summary.dailyDates),
+    dailyPct: visibleAmount(summary.dailyPct),
+    period: summaryPeriodLabel(summary),
+    periods: summary.periods.map(({ startDate, endDate, count, pnl }) => ({
+      startDate, endDate, count, pnl: visibleAmount(pnl)
+    })),
     ready: state.ready,
     error: state.valuationError,
     comparable: state.demo ? 0 : summary.comparable,
@@ -358,79 +382,75 @@ function refreshControls() {
   }
 }
 
-function useSnapshot(data, loadPreferences = false) {
+function useSnapshot(data, loadPreferences = false, keepForms = false) {
   const snapshot = unwrapSnapshot(data);
   Object.assign(state, {
     holdings: asArray(snapshot.holdings),
     transactions: asArray(snapshot.transactions),
     dcaPlans: asArray(snapshot.dcaPlans),
     targetWeights: asRecord(snapshot.targetWeights),
-    dcaExecutedMonth: snapshot.dcaExecutedMonth ?? 0
+    dcaExecutedMonth: snapshot.dcaExecutedMonth ?? 0,
+    valuations: asRecord(snapshot.valuations),
+    snapshotSummary: asRecord(snapshot.summary),
+    revision: snapshot.revision ?? null,
+    valuedAt: snapshot.valuedAt ?? null
   });
   if (loadPreferences) Object.assign(state, preferenceDefaults, asRecord(snapshot.preferences), embeddedPreferences);
   state.ready = true;
-  state.ledgerAddNewAsset = state.holdings.length === 0;
+  if (!keepForms) state.ledgerAddNewAsset = state.holdings.length === 0;
   refreshControls();
 }
 
-async function loadWorkspace() {
-  const sequence = ++modeSequence;
-  state.ready = false;
-  if (embed) {
-    state.privacy = true;
-    refreshControls();
-  }
-  state.valuationError = '';
-  try {
-    const data = await portfolioApi.call();
-    if (sequence !== modeSequence) return;
-    useSnapshot(data, true);
-    renderAll();
-    await refreshValuations();
-  } catch (error) {
-    if (sequence !== modeSequence) return;
-    state.valuationError = '读取账本失败 · ' + error.message;
-    renderAll();
-  }
+function refreshSnapshot({ manual = false, writePath } = {}) {
+  if (state.demo || (pendingWrite && !writePath)) return;
+  if (snapshotRequest && !writePath) return snapshotRequest.promise;
+  const refreshButton = document.getElementById('refresh-valuations');
+  const request = {};
+  snapshotRequest = request;
+  refreshButton.disabled = true;
+  request.promise = (async () => {
+    try {
+      const snapshot = unwrapSnapshot(await portfolioApi.call('/snapshot'));
+      if (snapshotRequest !== request || (pendingWrite && !writePath)) return false;
+      if (!Array.isArray(snapshot.holdings) || !Number.isInteger(snapshot.revision)
+          || typeof snapshot.valuedAt !== 'string' || !snapshot.valuations) {
+        throw new Error('接口返回的组合快照不完整');
+      }
+      if (snapshot.revision < Math.max(minimumRevision, state.revision ?? 0)) {
+        throw new Error('接口返回的账本修订过旧');
+      }
+      const keepForms = state.ready && !writePath;
+      if (importPreferenceOverrides) {
+        snapshot.preferences = { ...asRecord(snapshot.preferences), ...importPreferenceOverrides };
+      }
+      useSnapshot(snapshot, !state.ready || importPreferenceOverrides !== null, keepForms);
+      importPreferenceOverrides = null;
+      state.valuationError = '';
+      renderAll(keepForms);
+      if (manual) showToast('组合快照已刷新');
+      return true;
+    } catch (error) {
+      if (snapshotRequest !== request) return false;
+      state.valuationError = '组合快照加载失败 · ' + error.message;
+      renderAll(true);
+      return false;
+    } finally {
+      if (snapshotRequest === request) {
+        snapshotRequest = null;
+        refreshButton.disabled = false;
+      }
+    }
+  })();
+  return request.promise;
 }
 
-async function refreshValuations(manual = false) {
-  if (state.demo) return;
-  if (!state.ready) return loadWorkspace();
-  const refreshButton = document.getElementById('refresh-valuations');
-  if (!state.holdings.some(h => h.shares > 0)) {
-    valuationRequest = null;
-    refreshButton.disabled = false;
-    state.valuations = {};
-    renderAll(true);
-    return;
-  }
-  const sequence = modeSequence;
-  if (valuationRequest?.sequence === sequence) return;
-  const request = { sequence };
-  valuationRequest = request;
-  const isCurrent = () => sequence === modeSequence && valuationRequest === request;
-  refreshButton.disabled = true;
-  state.valuationError = '';
-  try {
-    const data = await portfolioApi.call('/valuations');
-    if (!isCurrent()) return;
-    state.valuations = asRecord(data.valuations);
-    if (manual) showToast('估值已刷新');
-  } catch (error) {
-    if (!isCurrent()) return;
-    state.valuationError = '估值加载失败 · ' + error.message;
-  } finally {
-    if (isCurrent()) {
-      valuationRequest = null;
-      refreshButton.disabled = false;
-    }
-  }
-  if (sequence === modeSequence) renderAll(true);
+function refreshValuations(manual = false) {
+  return refreshSnapshot({ manual });
 }
 
 function updatePreference(key, value) {
   state[key] = value;
+  if (importPreferenceOverrides) importPreferenceOverrides[key] = value;
   refreshControls();
   renderAll(true, key === 'privacy');
   if (embed && ['theme', 'colorMode', 'privacy'].includes(key)) {
@@ -440,7 +460,14 @@ function updatePreference(key, value) {
     if (key !== 'privacy') return;
   }
   if (state.demo) return;
-  preferenceWrites = preferenceWrites.then(() => portfolioApi.call('/preferences', { [key]: value })).catch(error => {
+  preferenceWrites = preferenceWrites.then(async () => {
+    const response = await portfolioApi.call('/preferences', { [key]: value });
+    minimumRevision = Math.max(minimumRevision, unwrapSnapshot(response).revision ?? 0);
+    if (!state.demo && !pendingWrite && state.revision < minimumRevision) {
+      snapshotRequest = null;
+      refreshSnapshot();
+    }
+  }).catch(error => {
     showToast('偏好保存失败 · ' + error.message);
   });
 }
@@ -452,20 +479,16 @@ async function persist(path, payload, message, after) {
     return false;
   }
   pendingWrite = true;
+  if (path === 'import') importPreferenceOverrides = {};
   try {
-    const result = await portfolioApi.call('/' + path, payload);
-    const snapshot = unwrapSnapshot(result);
-    if (Array.isArray(snapshot.holdings)) useSnapshot(snapshot, path === 'import');
-    else useSnapshot(await portfolioApi.call(), path === 'import');
-    const refresh = ['transactions', 'calibrations', 'import'].includes(path);
-    if (refresh) valuationRequest = null;
-    if (path === 'import') state.valuations = {};
+    const response = await portfolioApi.call('/' + path, payload);
+    minimumRevision = Math.max(minimumRevision, unwrapSnapshot(response).revision ?? 0);
+    const refreshed = await refreshSnapshot({ writePath: path });
     if (after) after();
-    lastPublishedSummary = '';
     renderAll();
-    if (message) showToast(message);
-    if (refresh) refreshValuations();
+    if (message) showToast(refreshed ? message : '写入已保存 · 等待组合快照刷新');
   } catch (error) {
+    if (path === 'import') importPreferenceOverrides = null;
     if (path === 'import' && error.status === 409) {
       pendingImport = null;
       document.getElementById('import-dialog').close();
@@ -481,9 +504,13 @@ async function persist(path, payload, message, after) {
 function switchWorkspaceMode() {
   if (embed || pendingWrite) return;
   closeAllDrawers();
-  valuationRequest = null;
+  ++modeSequence;
+  snapshotRequest = null;
   document.getElementById('refresh-valuations').disabled = false;
   state.valuations = {};
+  state.snapshotSummary = {};
+  state.revision = null;
+  state.valuedAt = null;
   state.valuationError = '';
   state.demo = !state.demo;
   state.inlineCalibrate = false;
@@ -495,7 +522,6 @@ function switchWorkspaceMode() {
   document.getElementById('calibrate-banner').classList.add('hidden');
   document.getElementById('btn-inline-calibrate').classList.remove('border-[var(--accent)]', 'text-accent');
   if (state.demo) {
-    ++modeSequence;
     Object.assign(state, preferenceDefaults, embeddedPreferences);
     state.dcaExecutedMonth = 3500;
     state.ready = true;
@@ -504,7 +530,7 @@ function switchWorkspaceMode() {
   } else {
     Object.assign(state, { ready: false, holdings: [], transactions: [], dcaPlans: [], targetWeights: {}, dcaExecutedMonth: 0 });
     renderAll();
-    loadWorkspace();
+    refreshSnapshot();
   }
   refreshControls();
   setFilterChannel('all');
@@ -562,6 +588,21 @@ function getHoldingMetrics(h) {
     freshness: intraday ? (h.channel === '场内' ? 'realtime' : 'estimated') : 'confirmed'
   } : record?.[state.valuationBasis];
   const price = Number.isFinite(quote?.price) && quote.price > 0 ? quote.price : NaN;
+  const cost = Number.isFinite(h.totalCost) ? h.totalCost : h.shares * h.avgCost;
+  if (Object.hasOwn(quote ?? {}, 'periodComparable')) {
+    const value = quote.marketValue ?? NaN;
+    const totalPnl = value - cost;
+    return {
+      quote, record, price, prev: quote.previous ?? NaN, value, cost, totalPnl,
+      totalPct: cost > 0 ? totalPnl / cost * 100 : NaN,
+      dailyPnl: quote.periodComparable ? quote.periodPnl ?? NaN : NaN,
+      dailyPct: quote.changePct ?? NaN,
+      dailyBaseline: quote.periodStartValue ?? NaN,
+      dailyQuality: quote.periodComparable ? 'complete' : 'missing',
+      periodStartDate: quote.periodStartDate ?? null,
+      dailyDate: quote.periodEndDate ?? null
+    };
+  }
   const details = record?.estimateDetails;
   const completePrevious = Number.isFinite(quote?.previous) && quote.previous > 0
     && !quote.fallback && !quote.incomplete;
@@ -579,14 +620,14 @@ function getHoldingMetrics(h) {
   const dailyCoverage = partialDaily && Number.isFinite(details.coverage) ? details.coverage : NaN;
   const dailyDate = partialDaily ? details.baselineDate || quote?.date || null : completePrevious ? quote.date || null : null;
   const value = h.shares * price;
-  const cost = Number.isFinite(h.totalCost) ? h.totalCost : h.shares * h.avgCost;
   const dailyPnl = h.shares * (dailyPrice - dailyPrev);
   const dailyPct = (dailyPrice - dailyPrev) / dailyPrev * 100;
   const totalPnl = value - cost;
   const totalPct = cost > 0 ? (totalPnl / cost) * 100 : NaN;
   return {
     quote, record, price, prev, value, cost, dailyPnl, dailyPct, totalPnl, totalPct,
-    dailyPrice, dailyPrev, dailyQuality, dailyCoverage, dailyDate
+    dailyPrice, dailyPrev, dailyQuality, dailyCoverage, dailyDate,
+    dailyBaseline: h.shares * dailyPrev, periodStartDate: null
   };
 }
 
@@ -596,6 +637,7 @@ function getPortfolioSummary(positions = state.holdings) {
   const byClass = Object.create(null);
   const dates = new Set();
   const dailyDates = new Set();
+  const cohorts = new Map();
 
   positions.filter(h => h.shares > 0).forEach(h => {
     holdings++;
@@ -619,20 +661,35 @@ function getPortfolioSummary(positions = state.holdings) {
       }
     }
     daily += m.dailyPnl;
-    baseline += h.shares * m.dailyPrev;
+    baseline += m.dailyBaseline;
     if (m.dailyDate) dailyDates.add(m.dailyDate);
+    if (m.periodStartDate && m.dailyDate) {
+      const key = m.periodStartDate + '/' + m.dailyDate;
+      const period = cohorts.get(key) ?? { startDate: m.periodStartDate, endDate: m.dailyDate, count: 0, pnl: 0 };
+      period.count++;
+      period.pnl += m.dailyPnl;
+      cohorts.set(key, period);
+    }
   });
 
-  const totalValue = covered ? value : NaN;
-  const totalPnl = covered ? value - coveredCost : NaN;
+  const backend = positions === state.holdings ? state.snapshotSummary[state.valuationBasis] : undefined;
+  const periods = backend ? asArray(backend.periods) : [...cohorts.values()].sort((a, b) => a.startDate.localeCompare(b.startDate) || a.endDate.localeCompare(b.endDate));
+  if (backend) {
+    ({ covered, total: holdings, totalCost, coveredCost } = backend.coverage);
+    comparable = backend.periodComparable;
+  }
+  const totalValue = backend ? backend.marketValue ?? NaN : covered ? value : NaN;
+  const totalPnl = covered ? totalValue - coveredCost : NaN;
   const totalPct = coveredCost > 0 ? totalPnl / coveredCost * 100 : NaN;
-  const dailyPnl = comparable ? daily : NaN;
-  const dailyPct = baseline > 0 ? daily / baseline * 100 : NaN;
+  const dailyPnl = backend ? backend.periodPnl ?? NaN : comparable && periods.length <= 1 ? daily : NaN;
+  const dailyPct = baseline > 0 ? dailyPnl / baseline * 100 : NaN;
   const onPct = value > 0 ? onExchangeVal / value * 100 : 0;
   const offPct = value > 0 ? offExchangeVal / value * 100 : 0;
   return {
     totalValue, totalCost, coveredCost, totalPnl, totalPct, dailyPnl, dailyPct, onPct, offPct,
-    byClass, holdings, covered, comparable, partialComparable, partialCoverage, dates, dailyDates
+    byClass, holdings, covered, comparable, partialComparable, partialCoverage,
+    dates: backend ? backend.coverage.dates : dates, dailyDates, periods,
+    fallbackCount: backend ? backend.coverage.fallbackIds.length : 0
   };
 }
 
@@ -653,6 +710,17 @@ function dateLabel(dates) {
   const list = (dates instanceof Set ? [...dates] : asArray(dates)).filter(Boolean).sort();
   if (!list.length) return '—';
   return list.length === 1 ? list[0] : list[0] + ' 至 ' + list.at(-1);
+}
+
+function periodLabel(start, end) {
+  if (start && end && start !== end) return start + ' 至 ' + end;
+  return end || '—';
+}
+
+function summaryPeriodLabel(summary) {
+  if (summary.periods.length > 1) return '多个可比期间';
+  const period = summary.periods[0];
+  return period ? periodLabel(period.startDate, period.endDate) : dateLabel(summary.dailyDates);
 }
 
 function priceLabel(price, form = false) {
@@ -796,7 +864,7 @@ function getDcaForHolding(holdingId) {
 // ------------------------------------------------------------------------
 function renderAll(keepForms = false, privacyChanged = false) {
   const summary = getPortfolioSummary();
-  renderTopBar();
+  renderTopBar(summary);
   renderKpis(summary);
   if (!keepForms || !state.inlineCalibrate || privacyChanged) renderHoldingsTable(summary);
   if (!keepForms || !state.editingTargets) renderRebalanceCard(summary);
@@ -809,14 +877,17 @@ function renderAll(keepForms = false, privacyChanged = false) {
   publishPortfolioSummary(summary);
 }
 
-function renderTopBar() {
+function renderTopBar(summary) {
   const activeDcaCount = state.dcaPlans.filter(p => p.active).length;
   document.getElementById('top-dca-badge').textContent = activeDcaCount;
   document.getElementById('mode-switch').textContent = state.demo ? '返回真实账本' : '查看示例';
   document.getElementById('refresh-valuations').hidden = state.demo;
   document.getElementById('holding-pnl-label').textContent = state.valuationBasis === 'intraday' ? '估算期盈亏' : '确认期盈亏';
+  const coverage = `估值覆盖 ${summary.covered}/${summary.holdings} · 估值日期 ${dateLabel(summary.dates)}`;
+  const status = state.ready ? embed ? coverage + ` · 可比较 ${summary.comparable}/${summary.holdings}` : '本地真实账本'
+    : '正在读取本地账本…';
   document.getElementById('portfolio-status').textContent = state.demo ? '示例预览 · 修改仅在本次预览保留'
-    : state.valuationError || (state.ready ? '本地真实账本' : '正在读取本地账本…');
+    : state.valuationError || status;
 }
 
 // ------------------------------------------------------------------------
@@ -838,7 +909,7 @@ function renderKpis(s) {
       </div>
       <div class="mono text-2xl font-semibold tracking-tight mt-2">${fmtMoney(s.totalValue)}</div>
       <div class="mt-3 space-y-1.5">
-        <div class="text-[11px] text-faint">估值覆盖 ${s.covered}/${s.holdings} · ${escapeHtml(dateLabel(s.dates))}</div>
+        <div class="text-[11px] text-faint">估值覆盖 ${s.covered}/${s.holdings} · 估值日期 ${escapeHtml(dateLabel(s.dates))}${s.fallbackCount ? ` · 回退 ${s.fallbackCount}` : ''}</div>
         <div class="h-1.5 w-full rounded-full overflow-hidden flex" style="background: var(--bar-track);">
           <div class="h-full bg-slate-800 dark:bg-slate-200 transition-all" style="width:${s.onPct.toFixed(1)}%"></div>
           <div class="h-full bg-blue-600/70 dark:bg-blue-400/70 transition-all" style="width:${s.offPct.toFixed(1)}%"></div>
@@ -859,8 +930,13 @@ function renderKpis(s) {
       <div class="mono text-2xl font-semibold tracking-tight mt-2 ${signClass(s.dailyPnl)}">${fmtMoney(s.dailyPnl, true)}</div>
       <div class="mt-3 text-[11px] text-faint flex items-center justify-between">
         <span>可比较 ${s.comparable}/${s.holdings}${s.partialComparable ? ` · 部分 ${s.partialComparable}` : ''}</span>
-        <span class="mono">${escapeHtml(dateLabel(s.dailyDates))}</span>
+        <span class="mono">${escapeHtml(summaryPeriodLabel(s))}</span>
       </div>
+      ${s.periods.length > 1 ? s.periods.map(period => `
+        <div class="mt-1 text-[11px] text-faint flex items-center justify-between">
+          <span>${escapeHtml(periodLabel(period.startDate, period.endDate))} · ${period.count} 项</span>
+          <span class="mono ${signClass(period.pnl)}">${fmtMoney(period.pnl, true)}</span>
+        </div>`).join('') : ''}
     </div>
 
     <!-- 持仓浮盈 -->
@@ -934,8 +1010,7 @@ function renderHoldingsTable(summary) {
   // Group by underlying
   const groups = new Map();
   filtered.forEach(h => {
-    const valuation = asRecord(state.valuations[h.id]);
-    const key = valuation.underlying || h.underlyingId || h.underlying || h.id;
+    const key = holdingGroupKey(h);
     if (!groups.has(key)) groups.set(key, []);
     groups.get(key).push(h);
   });
@@ -999,6 +1074,10 @@ function renderHoldingsTable(summary) {
   tbody.innerHTML = html;
 }
 
+function holdingGroupKey(h) {
+  return state.valuations[h.id]?.underlying || h.underlyingId || h.underlying || h.id;
+}
+
 function renderLeafRow(h, totalValue, isChild) {
   const m = getHoldingMetrics(h);
   const showReference = DISCLOSED_ESTIMATE_CODES.has(h.code) && state.valuationBasis === 'intraday' && !state.demo;
@@ -1029,7 +1108,7 @@ function renderLeafRow(h, totalValue, isChild) {
     `;
 
   return `
-    <tr onclick="openHoldingDrawer(${eventArg(h.id)}, 'overview')" class="row-hover cursor-pointer transition-colors group">
+    <tr onclick="openHoldingDrawer(${eventArg(h.id)}, 'overview')" class="row-hover cursor-pointer transition-colors group${h.id === activeTerminalHoldingId ? ' subtle-bg' : ''}"${h.id === activeTerminalHoldingId ? ' aria-current="true"' : ''}>
       <td class="py-3 ${isChild ? 'pl-10' : 'pl-4'} pr-2">
         <div class="flex flex-col gap-1">
           <div class="flex items-center flex-wrap gap-1.5">
@@ -2184,9 +2263,16 @@ if (embed) {
   document.documentElement.dataset.embed = '1';
   state.privacy = true;
   window.addEventListener('message', event => {
-    if (window.parent === window || event.source !== window.parent || event.origin !== parentOrigin
-        || event.data?.type !== 'portfolio-settings') return;
-    syncEmbeddedPreferences(event.data);
+    if (window.parent === window || event.source !== window.parent || event.origin !== parentOrigin) return;
+    const data = event.data;
+    if (data?.type === 'portfolio-settings') syncEmbeddedPreferences(data);
+    if (data?.type === 'portfolio-active-holding' && (data.id === null || typeof data.id === 'string')
+        && activeTerminalHoldingId !== data.id) {
+      activeTerminalHoldingId = data.id;
+      const holding = state.holdings.find(h => h.id === data.id);
+      if (holding) state.expandedGroups.add(holdingGroupKey(holding));
+      if (!state.inlineCalibrate) renderHoldingsTable(getPortfolioSummary());
+    }
   });
   syncEmbeddedPreferences({
     theme: embedParams.get('theme') || embeddedPreferences.theme,
@@ -2196,9 +2282,9 @@ if (embed) {
   postToTerminal({ type: 'portfolio-ready' });
 }
 renderAll();
-loadWorkspace();
+refreshSnapshot();
 setInterval(() => {
-  if (!document.hidden && state.ready && !state.demo && !pendingWrite
+  if ((embed || !document.hidden) && !state.demo && !pendingWrite
       && !state.inlineCalibrate && !state.editingTargets
       && (!state.activeDrawer || (state.activeDrawer === 'holding' && state.holdingDrawerTab === 'overview'))) {
     refreshValuations();

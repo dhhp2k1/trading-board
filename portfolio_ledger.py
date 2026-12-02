@@ -242,16 +242,22 @@ class Ledger:
             ((name, dump(data[name])) for name in ("revision", "targetWeights", "preferences")),
         )
 
-    def snapshot(self):
+    def _capture(self):
         with closing(self._connect()) as connection, connection:
             connection.execute("BEGIN")
-            data = self._read(connection)
-        return public(self._snapshot(data))
+            return self._read(connection)
+
+    def snapshot(self):
+        return public(self._snapshot(self._capture()))
+
+    def valuation_snapshot(self, *, now, value):
+        # Hold the SQLite read transaction only while capturing the ledger.
+        data = self._capture()
+        snapshot = self._snapshot(data, now=now, cutoff=now.date())
+        return public({**snapshot, **value(snapshot, data)})
 
     def export(self):
-        with closing(self._connect()) as connection, connection:
-            connection.execute("BEGIN")
-            data = self._read(connection)
+        data = self._capture()
         snapshot = self._snapshot(data)
         snapshot.update(
             schemaVersion=1, kind="TradingBoardPortfolio",
@@ -634,14 +640,14 @@ class Ledger:
                     }
         return lots, sales
 
-    def _snapshot(self, data):
+    def _snapshot(self, data, *, now=None, cutoff=None):
         holdings, remaining_lots, sales = [], [], {}
-        now = beijing_now()
+        now = beijing_now() if now is None else now.replace(tzinfo=None)
         current_day = now.date()
         with localcontext() as context:
             context.prec = 100
             for asset in data["assets"].values():
-                lots, asset_sales = self._replay(data, asset)
+                lots, asset_sales = self._replay(data, asset, cutoff=cutoff)
                 remaining_lots.extend(lots)
                 sales.update(asset_sales)
                 shares = sum((lot["shares"] for lot in lots), ZERO)

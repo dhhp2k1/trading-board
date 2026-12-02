@@ -44,6 +44,7 @@ const US_EX = new Set(["NASDAQ", "NYSE", "AMEX", "NYSEARCA", "BATS", "ARCA", "OT
 const YF_SUFFIX = { TSE: ".T", LSE: ".L", XETR: ".DE", EURONEXT: ".PA", ASX: ".AX", TSX: ".TO", KRX: ".KS", TWSE: ".TW" };
 
 function aShare(code) {
+  if (code.startsWith("920")) return "bj" + code;
   if (/^[569]/.test(code)) return "sh" + code;
   if (/^[0123]/.test(code)) return "sz" + code;
   if (/^[48]/.test(code)) return "bj" + code;
@@ -838,6 +839,7 @@ function fetchKline(s, p) {
 
 let shownKey = null;   // 图上当前显示的是哪个 标的|周期
 let chartReq = 0;
+let chartRetry = null;
 let eventChartRequest = 0;
 
 function clearChartEvent() {
@@ -964,6 +966,7 @@ function renderChart(d, fit, key = shownKey) {
     }
     drawings?.bind(key);
   } finally { renderingChart = false; }
+  shownKey = key;
   window.dispatchEvent(new CustomEvent("board:chart-ready", { detail: key }));
   drawOverlays();
   showLegend(null);
@@ -978,14 +981,30 @@ async function loadChart(fit = true) {
   if (k !== shownKey) fit = true;           // 换了标的或周期，一定重新定位视野
   const my = ++chartReq;
   const hit = klineCache.get(k);
-  if (hit && fit) { renderChart(hit.d, true, k); shownKey = k; }
+  if (hit && fit) renderChart(hit.d, true, k);
+  if (!hit && shownKey && k !== shownKey) {
+    shownKey = null;
+    chartData = null;
+    fittedBarCount = 0;
+    window.dispatchEvent(new Event("board:chart-clear"));
+    ovSeries.forEach(({ name }) => chart.removeIndicator(PRICE_PANE, name));
+    ovSeries = [];
+    ovLegend(null);
+    drawings?.bind(null);
+    clearMainChart(chart);
+  }
   if (hit && Date.now() - hit.at < maxAge(p)) { prefetch(s); return; }
   if (!hit && fit) $("#legend").textContent = "加载中…";
-  let d;
+  let d, failure;
   try { d = await fetchKline(s, p); }
-  catch (e) { if (my === chartReq && !hit) $("#legend").textContent = "K线加载失败：" + e; return; }
+  catch (e) { failure = String(e); }
   if (my !== chartReq || state.selected !== s || state.period !== p) return;   // 用户已经切走
-  if (d.error || !d.bars || !d.bars.length) { if (!hit) $("#legend").textContent = "K线加载失败：" + (d.error || "无数据"); return; }
+  if (failure || d?.error || !d?.bars?.length) {
+    chartRetry = { key: k, after: Date.now() + maxAge(p) };
+    if (!hit) $("#legend").textContent = "K线加载失败：" + (failure || d?.error || "无数据");
+    return;
+  }
+  if (chartRetry?.key === k) chartRetry = null;
   // 刷新时保留之前往左加载的更早历史
   if (shownKey === k && chartData && chartData.bars.length) {
     const first = d.bars[0].time;
@@ -993,7 +1012,6 @@ async function loadChart(fit = true) {
     if (older.length) { d = Object.assign({}, d, { bars: older.concat(d.bars) }); klineCache.set(k, { d, at: Date.now() }); }
   }
   renderChart(d, !hit && fit, k);
-  shownKey = k;
   prefetch(s);
 }
 
@@ -1030,7 +1048,9 @@ function prefetch(s) {
   prefetchTimer = setTimeout(() => {
     ["min", "m5", "day", "m15", "m1", "m30", "m60", "week"].forEach((p, i) => {
       const hit = klineCache.get(kkey(s, p));
-      if (!hit || Date.now() - hit.at > maxAge(p)) setTimeout(() => { if (state.selected === s) fetchKline(s, p).catch(() => {}); }, i * 300);
+      if (!hit || Date.now() - hit.at > maxAge(p)) setTimeout(() => {
+        if (state.selected === s && state.period !== p) fetchKline(s, p).catch(() => {});
+      }, i * 300);
     });
   }, 800);
 }
@@ -1279,11 +1299,15 @@ document.querySelectorAll("#ctypes button").forEach((b) => {
   };
 });
 // 分时与分钟 K 每 10 秒刷新，日/周/月 每 60 秒刷新（中间由 patchLastBar 实时更新最后一根）
-setInterval(() => {
-  if (document.hidden || !shownKey) return;
-  const hit = klineCache.get(shownKey);
-  if (!hit || Date.now() - hit.at >= maxAge(state.period)) loadChart(false);
-}, 2000);
+function refreshChartIfDue() {
+  if (MINI || !chart || document.hidden || !state.selected) return;
+  const key = kkey(state.selected, state.period);
+  const now = Date.now();
+  if (inflight.has(key) || (chartRetry?.key === key && now < chartRetry.after)) return;
+  const hit = klineCache.get(key);
+  if (!hit || now - hit.at >= maxAge(state.period)) loadChart(false);
+}
+setInterval(refreshChartIfDue, 2000);
 
 /* ---------- 世界时钟 ---------- */
 const CLOCKS = [["北京", "Asia/Shanghai"], ["纽约", "America/New_York"]];
@@ -1306,8 +1330,17 @@ function select(s, fromEvent = false) {
 }
 window.board = {
   get selected() { return state.selected; },
+  get period() { return state.period; },
   quote: (s) => quotes[s || state.selected],
   select,
+  selectListedHolding(position) {
+    if (MINI || position?.channel !== "场内") return false;
+    const symbol = (typeof position.symbol === "string" && normSymbol(position.symbol))
+      || (typeof position.code === "string" && normSymbol(position.code));
+    if (!symbol) return false;
+    select(symbol);
+    return true;
+  },
   showEventOnChart,
   displayCode,
 };

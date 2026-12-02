@@ -61,6 +61,8 @@ class PortfolioMarketTests(unittest.TestCase):
         self.assertEqual(row["confirmed_nav_date"], self.nav_date)
         self.assertEqual(row["intraday"]["price"], 4.4)
         self.assertEqual(row["intraday"]["date"], "2026-12-01")
+        self.assertEqual(row["intraday"]["previousDate"], "2026-11-30")
+        self.assertEqual(row["confirmed"]["previousDate"], "2026-11-26")
         self.assertEqual(row["etfMeta"]["iopv"], 4.35)
         self.assertEqual(row["etfMeta"]["valuationTime"], "2026-12-01 09:59:00+08:00")
         self.assertAlmostEqual(row["etfMeta"]["premium"], (4.4 / 4.35 - 1) * 100)

@@ -13,7 +13,6 @@
 <body>
 <div id="topbar">
   <button id="btnMini" class="minibtn" title="切换成置顶的迷你自选小窗（可随时切回）">▣ 小窗</button>
-  <button id="returnPortfolio" type="button" class="minibtn" hidden>返回组合</button>
   <span id="ver" class="ver" title="版本"></span>
   <button id="updBtn" class="upd" style="display:none" onclick="doUpdate()"></button>
   <div class="cmd">
@@ -33,10 +32,13 @@
       <button id="modeHoldings" type="button" aria-pressed="false">持仓</button>
     </div>
     <section id="terminalHoldings" hidden aria-label="组合持仓">
-      <div id="terminalSummary" aria-live="polite"></div>
+      <div class="terminal-holdings-controls">
+        <button id="terminalHoldingMetric" type="button" aria-pressed="false">本期盈亏</button>
+        <button id="terminalAllHoldings" type="button" aria-controls="terminalPortfolio" aria-expanded="false">全部持仓</button>
+      </div>
       <div class="terminal-holdings-scroll">
         <table aria-label="持仓列表">
-          <thead><tr><th scope="col">标的</th><th scope="col" aria-sort="descending"><button type="button" data-portfolio-sort="weight">仓位占比</button></th><th scope="col"><button type="button" data-portfolio-sort="pnl">本期盈亏</button></th></tr></thead>
+          <thead><tr><th scope="col">名称</th><th scope="col"><button type="button" data-portfolio-sort="changePct">涨跌幅</button></th><th scope="col" aria-sort="descending"><button type="button" data-portfolio-sort="metric">仓位</button></th></tr></thead>
           <tbody id="terminalHoldingRows"></tbody>
         </table>
         <p id="terminalHoldingStatus" role="status"></p>
@@ -80,7 +82,9 @@
 
   <section id="center" class="panel">
     <div class="ph panel-heading">图表 <span id="cName"></span><span id="cCode" class="muted"></span>
-      <span id="cPrice" class="big"></span><span id="cPct"></span><button id="cAdd" title="加入当前分组">＋ 加自选</button>
+      <span id="cPrice" class="big"></span><span id="cPct"></span>
+      <span id="terminalChartWeight" class="terminal-chart-weight muted" hidden></span>
+      <button id="cAdd" title="加入当前分组">＋ 加自选</button>
       <button id="etfPeersOpen" type="button" aria-haspopup="dialog" hidden>ETF 对照</button>
       <span id="trendBadge" class="trend-badge" hidden></span></div>
     <div class="toolbar">
@@ -127,24 +131,22 @@
     <div id="legend" class="muted"></div>
   </section>
 
-  <section id="terminalPortfolio" class="panel" hidden aria-label="组合总览">
-    <div class="ph panel-heading">
-      <span>组合总览</span>
-      <button id="terminalPortfolioDetails" type="button" aria-expanded="false" aria-controls="terminalDetails">组合详情</button>
-    </div>
+  <section id="terminalNav" class="panel" hidden aria-labelledby="terminalNavTitle">
+    <div class="ph panel-heading"><span id="terminalNavTitle"></span><span id="terminalNavWeight" class="terminal-chart-weight muted" hidden></span></div>
+    <div id="terminalNavBody"></div>
+  </section>
+
+  <section id="terminalPortfolio" class="panel" hidden aria-label="全部持仓">
     <div class="terminal-workspace">
-      <iframe id="terminalCockpit" title="持仓驾驶舱"></iframe>
-      <aside id="terminalDetails" hidden aria-labelledby="terminalDetailTitle">
-        <div class="terminal-detail-heading">
-          <strong id="terminalDetailTitle"></strong>
-          <button id="terminalCloseDetails" type="button">返回组合表</button>
-        </div>
-        <div id="terminalDetailBody"></div>
-      </aside>
+      <iframe id="terminalCockpit" title="全部持仓"></iframe>
     </div>
   </section>
 
   <aside id="right" class="panel">
+    <section id="terminalDetails" hidden aria-labelledby="terminalDetailTitle">
+      <div class="ph panel-heading"><strong id="terminalDetailTitle"></strong></div>
+      <div id="terminalDetailBody"></div>
+    </section>
     <div class="ph panel-heading">报价详情</div>
     <section id="detail" aria-labelledby="quoteTitle">
       <div id="detailQuote"></div>
