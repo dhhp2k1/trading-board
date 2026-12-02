@@ -27,9 +27,12 @@
 
 <main>
   <aside id="left" class="panel">
-    <div id="terminalModes" class="tabs" role="group" aria-label="左栏视图" hidden>
-      <button id="modeWatch" type="button" aria-pressed="true">自选</button>
-      <button id="modeHoldings" type="button" aria-pressed="false">持仓</button>
+    <div id="watchNav">
+      <div id="terminalModes" class="tabs" role="group" aria-label="左栏视图" hidden>
+        <button id="modeWatch" type="button" aria-pressed="true">自选</button>
+        <button id="modeHoldings" type="button" aria-pressed="false">持仓</button>
+      </div>
+      <select id="watchGroup" aria-label="自选分组"></select>
     </div>
     <section id="terminalHoldings" hidden aria-label="组合持仓">
       <div class="terminal-holdings-controls">
@@ -44,7 +47,6 @@
         <p id="terminalHoldingStatus" role="status"></p>
       </div>
     </section>
-    <div class="ph panel-heading watch-heading" id="watchHeading">自选监控 <span id="watchCount"></span></div>
     <div id="miniBar" class="pywebview-drag-region">
       <img src="img/logo.svg" alt="" class="pywebview-drag-region">
       <select id="miniGroup"></select>
@@ -54,7 +56,6 @@
         <button id="miniMain" title="切回完整界面">⤢ 完整界面</button>
       </span>
     </div>
-    <div class="tabs" id="groupTabs"></div>
     <details id="groupBrief" hidden>
       <summary>自选组涨跌分布</summary>
       <div id="groupBreadth"></div>
@@ -62,7 +63,7 @@
     </details>
     <div id="heat"></div>
     <div id="watchScroll">
-      <table id="watch" role="table" aria-labelledby="watchHeading">
+      <table id="watch" role="table" aria-label="自选">
         <thead role="rowgroup"><tr role="row">
           <th role="columnheader" scope="col"><button data-sort="name">证券</button></th>
           <th role="columnheader" scope="col" class="watch-spark-head" id="watchSparkHead">走势</th>

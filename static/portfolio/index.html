@@ -102,14 +102,23 @@
       <!-- LEFT COLUMN (8 cols): UNIFIED HOLDINGS TABLE -->
       <div class="lg:col-span-8 card rounded-xl overflow-hidden">
         <!-- Table Header Toolbar -->
-        <div class="p-4 border-b border-hair space-y-3">
-          <div class="flex flex-wrap items-center justify-between gap-2.5">
-            <div class="flex items-center gap-2">
-              <h2 class="text-sm font-semibold tracking-tight">场内外穿透持仓</h2>
-              <span id="holdings-count-pill" class="mono text-[11px] px-2 py-0.5 rounded subtle-bg text-muted">0 项</span>
+        <div class="holdings-toolbar border-b border-hair">
+          <div class="holdings-toolbar-controls">
+            <div class="flex items-center gap-2 whitespace-nowrap">
+              <h2 class="text-sm font-semibold">持仓</h2>
+              <span id="holdings-count-pill" class="mono text-[11px] text-muted">0 项</span>
             </div>
-
-            <div class="flex flex-wrap items-center gap-2">
+            <div class="flex flex-wrap items-center gap-1 text-xs" id="filter-pills">
+              <button data-f="all" onclick="setFilterChannel('all')" class="px-2 py-1 rounded-md font-medium seg-active">全部</button>
+              <button data-f="场内" onclick="setFilterChannel('场内')" class="px-2 py-1 rounded-md font-medium text-muted hover:text-main">场内</button>
+              <button data-f="场外" onclick="setFilterChannel('场外')" class="px-2 py-1 rounded-md font-medium text-muted hover:text-main">场外</button>
+              <button data-f="dca" onclick="setFilterChannel('dca')" class="px-2 py-1 rounded-md font-medium text-muted hover:text-main">定投</button>
+            </div>
+            <div class="holding-search relative">
+              <svg class="w-3.5 h-3.5 text-faint absolute left-2.5 top-1/2 -translate-y-1/2" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
+              <input id="search-input" oninput="setSearchQuery(this.value)" type="text" aria-label="搜索持仓" placeholder="名称或代码" class="field-input w-full rounded-lg pl-8 pr-3 py-1.5 text-xs" />
+            </div>
+            <div class="flex flex-wrap items-center gap-2 whitespace-nowrap">
               <!-- Inline Calibration Mode Toggle -->
               <button id="btn-inline-calibrate" onclick="toggleInlineCalibrate()" class="btn-outline px-2.5 py-1.5 rounded-lg text-xs font-medium flex items-center gap-1.5 transition-colors">
                 <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M17 3a2.85 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z"/></svg>
@@ -118,8 +127,8 @@
 
               <!-- Merge Same Underlying Toggle Switch -->
               <label class="flex items-center gap-2 px-2.5 py-1.5 rounded-lg border border-hair subtle-bg cursor-pointer select-none">
-                <span class="text-xs font-medium">合并同底层标的</span>
-                <button type="button" id="toggle-merge" onclick="toggleMergeUnderlying()" data-on="true" class="switch-track relative inline-flex h-4 w-8 rounded-full p-0.5">
+                <span class="text-xs font-medium">合并标的</span>
+                <button type="button" id="toggle-merge" aria-label="合并同底层标的" aria-pressed="true" onclick="toggleMergeUnderlying()" data-on="true" class="switch-track relative inline-flex h-4 w-8 rounded-full p-0.5">
                   <span class="switch-thumb inline-block h-3 w-3 rounded-full"></span>
                 </button>
               </label>
@@ -130,38 +139,23 @@
           <div id="calibrate-banner" class="hidden rounded-lg px-3 py-2 bg-accent-soft text-xs flex flex-wrap items-center justify-between gap-2">
             <div class="flex items-center gap-2">
               <span class="w-2 h-2 rounded-full bg-[var(--accent)]"></span>
-              <span><strong>快速校准模式已开启：</strong>可直接在下方修改「持有份额」与「成本价」，失焦或回车后重算持仓市值与偏离度。</span>
+              <span>修改份额或成本后，按回车或离开输入框保存。</span>
             </div>
             <button onclick="toggleInlineCalibrate()" class="font-semibold underline">完成校准</button>
           </div>
 
-          <!-- Filter Pills & Search -->
-          <div class="flex flex-wrap items-center justify-between gap-2.5">
-            <div class="flex flex-wrap items-center gap-1 text-xs" id="filter-pills">
-              <button data-f="all" onclick="setFilterChannel('all')" class="px-2.5 py-1 rounded-md font-medium seg-active">全部</button>
-              <button data-f="场内" onclick="setFilterChannel('场内')" class="px-2.5 py-1 rounded-md font-medium text-muted hover:text-main">场内 ETF</button>
-              <button data-f="场外" onclick="setFilterChannel('场外')" class="px-2.5 py-1 rounded-md font-medium text-muted hover:text-main">场外基金</button>
-              <button data-f="dca" onclick="setFilterChannel('dca')" class="px-2.5 py-1 rounded-md font-medium text-muted hover:text-main">定投中</button>
-            </div>
-
-            <div class="relative w-full sm:w-52">
-              <svg class="w-3.5 h-3.5 text-faint absolute left-2.5 top-1/2 -translate-y-1/2" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
-              <input id="search-input" oninput="setSearchQuery(this.value)" type="text" placeholder="搜索标的或 6 位代码..." class="field-input w-full rounded-lg pl-8 pr-3 py-1.5 text-xs" />
-            </div>
-          </div>
         </div>
 
         <!-- Table Body -->
         <div class="overflow-x-auto">
-          <table class="portfolio-holdings w-full text-left border-collapse min-w-[740px]">
+          <table class="portfolio-holdings w-full text-left border-collapse">
             <thead>
               <tr class="border-b border-hair subtle-bg text-[11px] font-medium text-muted">
-                <th class="py-2.5 pl-4 pr-2">标的与代码</th>
-                <th class="py-2.5 px-2 text-right">最新市值 / 占比</th>
-                <th class="py-2.5 px-2 text-right">持有份额 / 成本</th>
-                <th id="holding-pnl-label" class="py-2.5 px-2 text-right">估算期盈亏</th>
-                <th class="py-2.5 px-2 text-right">持仓浮盈</th>
-                <th class="py-2.5 pl-2 pr-4 text-right w-20">操作</th>
+                <th scope="col" class="pl-4 pr-2">标的</th>
+                <th scope="col" class="px-2 text-right" title="市值与组合占比">市值</th>
+                <th scope="col" class="px-2 text-right" title="持有份额与单位成本">份额</th>
+                <th scope="col" id="holding-pnl-label" class="px-2 text-right">估算盈亏</th>
+                <th scope="col" class="pl-2 pr-4 text-right">浮盈</th>
               </tr>
             </thead>
             <tbody id="holdings-tbody" class="divide-y divide-[var(--border)] text-xs"></tbody>

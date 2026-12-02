@@ -371,7 +371,9 @@ function refreshControls() {
   document.getElementById('ico-eye-off').classList.toggle('hidden', !state.privacy);
   document.getElementById('btn-privacy').disabled = embed && !state.ready;
   document.getElementById('lbl-color-mode').textContent = state.colorMode === 'cn' ? '红涨绿跌' : '绿涨红跌';
-  document.getElementById('toggle-merge').dataset.on = state.mergeUnderlying;
+  const mergeControl = document.getElementById('toggle-merge');
+  mergeControl.dataset.on = state.mergeUnderlying;
+  mergeControl.setAttribute('aria-pressed', String(state.mergeUnderlying));
   for (const basis of ['intraday', 'confirmed']) {
     for (const id of ['val-' + basis, 'val-' + basis + '-m']) {
       const btn = document.getElementById(id);
@@ -757,24 +759,19 @@ function beijingObservationTime(timestamp) {
 function renderIntradayReference(details) {
   const status = overnightStatusLabel(details?.overnightStatus);
   if (!details?.partial || !Number.isFinite(details.price) || details.price <= 0) {
-    const referenceStatus = details?.overnightStatus === 'refreshing' ? '盘中参考净值计算中'
-      : ['暂无盘中参考净值', status].filter(Boolean).join(' · ');
-    return `<div class="text-[11px] text-muted">${escapeHtml(referenceStatus)}</div>`;
+    const referenceStatus = details?.overnightStatus === 'refreshing' ? '参考净值计算中' : '暂无参考净值';
+    return `<div class="holding-reference" title="${escapeHtml(status)}">${referenceStatus}</div>`;
   }
 
   const overnightCount = asArray(details.contributions).filter(row =>
     row?.kind === 'asset' && ['Alpaca BOATS', 'Alpaca 夜盘指示性报价'].includes(row.source)).length;
   const observation = beijingObservationTime(details.observedAt);
   const coverage = Number.isFinite(details.coverage) ? details.coverage * 100 : NaN;
-  return `<div class="text-[11px]">
-    <div class="flex flex-wrap items-baseline gap-x-3">
-      <span class="font-semibold text-main">盘中参考净值 <span class="mono">${priceLabel(details.price)}</span></span>
-      <span class="text-muted">季报资产覆盖 ${fmtPct(coverage, false)}</span>
-    </div>
-    <div class="flex flex-wrap gap-x-3 text-muted">
-      <span>夜盘计入 ${overnightCount} 项</span>
-      ${observation ? `<span>更新 ${escapeHtml(observation.slice(5, 19))}（北京时间）</span>` : ''}
-    </div>
+  const referenceInfo = [`季报资产覆盖 ${fmtPct(coverage, false)}`, `夜盘计入 ${overnightCount} 项`,
+    observation && `更新 ${observation}（北京时间）`, status].filter(Boolean).join(' · ');
+  return `<div class="holding-reference" title="${escapeHtml(referenceInfo)}">
+    <span>盘中参考 <span class="mono font-medium text-main">${priceLabel(details.price)}</span></span>
+    <span>· ${fmtPct(coverage, false)}</span>
   </div>`;
 }
 
@@ -882,7 +879,9 @@ function renderTopBar(summary) {
   document.getElementById('top-dca-badge').textContent = activeDcaCount;
   document.getElementById('mode-switch').textContent = state.demo ? '返回真实账本' : '查看示例';
   document.getElementById('refresh-valuations').hidden = state.demo;
-  document.getElementById('holding-pnl-label').textContent = state.valuationBasis === 'intraday' ? '估算期盈亏' : '确认期盈亏';
+  const pnlHeader = document.getElementById('holding-pnl-label');
+  pnlHeader.textContent = state.valuationBasis === 'intraday' ? '估算盈亏' : '确认盈亏';
+  pnlHeader.title = state.valuationBasis === 'intraday' ? '估算期盈亏' : '确认期盈亏';
   const coverage = `估值覆盖 ${summary.covered}/${summary.holdings} · 估值日期 ${dateLabel(summary.dates)}`;
   const status = state.ready ? embed ? coverage + ` · 可比较 ${summary.comparable}/${summary.holdings}` : '本地真实账本'
     : '正在读取本地账本…';
@@ -998,7 +997,7 @@ function renderHoldingsTable(summary) {
 
   if (!filtered.length) {
     const message = state.holdings.some(h => h.shares > 0) ? '没有匹配的持仓记录' : '暂无持仓。可记一笔、录入持仓快照或导入账本。';
-    tbody.innerHTML = `<tr><td colspan="6" class="py-10 text-center text-muted text-xs">${message}</td></tr>`;
+    tbody.innerHTML = `<tr><td colspan="5" class="py-10 text-center text-muted text-xs">${message}</td></tr>`;
     return;
   }
 
@@ -1029,17 +1028,15 @@ function renderHoldingsTable(summary) {
       const gWeight = summary.totalValue > 0 ? (gVal / summary.totalValue) * 100 : NaN;
 
       html += `
-        <tr onclick="toggleGroupExpand(${eventArg(underlying)})" class="cursor-pointer subtle-bg/60 hover:bg-[var(--bg-subtle)] transition-colors">
-          <td class="py-3 pl-4 pr-2">
-            <div class="flex items-center gap-2">
-              <span class="w-4 h-4 rounded flex items-center justify-center border border-hair text-[10px] text-muted transition-transform ${isExpanded ? 'rotate-90' : ''}">▸</span>
-              <div>
-                <div class="flex items-center gap-2">
-                  <span class="font-semibold text-main">${escapeHtml(underlyingName)}</span>
-                  <span class="text-[10px] px-1.5 py-0.5 rounded bg-accent-soft font-medium">穿透合并 · ${items.length} 腿</span>
-                </div>
-                <div class="text-[11px] text-faint mt-0.5">${escapeHtml(items[0].assetClass)} · 底层标的合计</div>
-              </div>
+        <tr class="subtle-bg">
+          <td class="pl-4 pr-2">
+            <div class="holding-identity">
+              <button type="button" class="holding-name font-semibold text-main" data-holding-group="${escapeHtml(underlying)}"
+                aria-expanded="${isExpanded}" title="${escapeHtml(underlyingName)}"
+                onclick="toggleGroupExpand(${eventArg(underlying)}, this)">
+                <span aria-hidden="true">${isExpanded ? '▾' : '▸'}</span> ${escapeHtml(underlyingName)}
+              </button>
+              <span class="text-[11px] text-faint whitespace-nowrap">${items.length} 项</span>
             </div>
           </td>
           <td class="py-3 px-2 text-right">
@@ -1047,19 +1044,20 @@ function renderHoldingsTable(summary) {
             <div class="mono text-[11px] text-faint">${fmtPct(gWeight, false)}</div>
             ${covered < holdings ? `<div class="text-[11px] text-faint">估值覆盖 ${covered}/${holdings}</div>` : ''}
           </td>
-          <td class="py-3 px-2 text-right text-faint mono">—</td>
+          <td class="px-2 text-right text-faint">
+            <div class="mono">—</div>
+            <div class="mono text-[11px]" title="总持仓成本">${fmtMoney(gCost)}</div>
+          </td>
           <td class="py-3 px-2 text-right">
             <div class="mono font-medium ${signClass(gDaily)}">${fmtMoney(gDaily, true)}</div>
             <div class="mono text-[11px] ${signClass(gDailyPct)}">${fmtPct(gDailyPct)}</div>
             ${dailyCoverage ? `<div class="text-[11px] text-faint">${escapeHtml(dailyCoverage)}</div>` : ''}
           </td>
-          <td class="py-3 px-2 text-right">
+          <td class="pl-2 pr-4 text-right">
             <div class="mono font-medium ${signClass(gTotalPnl)}">${fmtMoney(gTotalPnl, true)}</div>
             <div class="mono text-[11px] ${signClass(gTotalPct)}">${fmtPct(gTotalPct)}</div>
             ${covered < holdings ? `<div class="text-[11px] text-faint">浮盈覆盖 ${covered}/${holdings}</div>` : ''}
-            <div class="text-[11px] text-faint">总持仓成本 ${fmtMoney(gCost)}</div>
           </td>
-          <td class="py-3 pl-2 pr-4 text-right text-[11px] text-faint">${isExpanded ? '收起' : '展开'}</td>
         </tr>
       `;
 
@@ -1084,18 +1082,17 @@ function renderLeafRow(h, totalValue, isChild) {
   const usesConfirmedNav = showReference && m.quote?.fallback && m.quote?.method === 'nav' && Number.isFinite(m.price);
   const weight = totalValue > 0 ? (m.value / totalValue) * 100 : NaN;
   const dca = getDcaForHolding(h.id);
-  const channelBadge = h.channel === '场内'
-    ? 'bg-slate-900/10 text-slate-800 dark:bg-slate-200/15 dark:text-slate-200'
-    : 'bg-blue-600/10 text-blue-700 dark:bg-blue-400/15 dark:text-blue-300';
-  const freshColor = ['realtime', 'confirmed'].includes(m.quote?.freshness)
-    ? 'text-emerald-600 dark:text-emerald-400'
-    : m.quote?.freshness === 'estimated'
-      ? 'text-amber-600 dark:text-amber-400'
-      : 'text-faint';
+  const name = escapeHtml(h.name);
+  const nameAction = embed ? (h.channel === '场外' ? '查看净值' : '查看行情') : '查看详情';
+  const selectHolding = embed ? `selectPortfolioHolding(${eventArg(h.id)})` : `openHoldingDrawer(${eventArg(h.id)}, 'overview')`;
+  const valuationInfo = [
+    usesConfirmedNav ? `市值按确认净值 ${priceLabel(m.price)}` : `估值 ${priceLabel(m.price)}`,
+    m.quote?.source, m.quote?.timestamp
+  ].filter(Boolean).map(escapeHtml).join(' · ') + ' · ' + quoteLabel(m.quote);
 
   const sharesCell = state.inlineCalibrate && !state.privacy
     ? `
-      <div onclick="event.stopPropagation()" class="flex flex-col items-end gap-1">
+      <div class="flex flex-col items-end gap-1">
         <input type="number" step="any" value="${h.shares}" onchange="inlineUpdateHolding(${eventArg(h.id)}, 'shares', this.value)"
           class="field-input mono text-right text-[11px] w-24 px-1.5 py-0.5 rounded" title="修改持有份额" />
         <input type="number" step="0.0001" value="${h.avgCost.toFixed(4)}" onchange="inlineUpdateHolding(${eventArg(h.id)}, 'avgCost', this.value)"
@@ -1108,48 +1105,33 @@ function renderLeafRow(h, totalValue, isChild) {
     `;
 
   return `
-    <tr onclick="openHoldingDrawer(${eventArg(h.id)}, 'overview')" class="row-hover cursor-pointer transition-colors group${h.id === activeTerminalHoldingId ? ' subtle-bg' : ''}"${h.id === activeTerminalHoldingId ? ' aria-current="true"' : ''}>
-      <td class="py-3 ${isChild ? 'pl-10' : 'pl-4'} pr-2">
-        <div class="flex flex-col gap-1">
-          <div class="flex items-center flex-wrap gap-1.5">
-            <span class="font-medium text-main">${escapeHtml(h.name)}</span>
-            <span class="text-[10px] px-1.5 py-0.2 rounded font-medium ${channelBadge}">${escapeHtml(h.channel)}</span>
-            ${dca ? `
-              <button onclick="event.stopPropagation(); openHoldingDrawer(${eventArg(h.id)}, 'dca')"
-                class="text-[10px] px-1.5 py-0.2 rounded bg-accent-soft font-medium hover:underline" title="点击调整此标的定投">
-                定投 · ${escapeHtml(dca.freq)}${escapeHtml(dca.dayLabel)} ${fmtMoneyInt(dca.amount)}
-              </button>` : ''}
-          </div>
-          <div class="flex items-center text-[11px] ${showReference ? 'flex-wrap gap-1' : 'gap-2'}">
-            <span class="mono text-faint">${escapeHtml(h.code)}${accountSuffix(h)}</span>
-            ${usesConfirmedNav
-              ? `<span class="text-muted">市值按确认净值 <span class="mono">${priceLabel(m.price)}</span>${m.quote.date ? ' · ' + escapeHtml(m.quote.date) : ''}${m.quote.stale || m.quote.freshness === 'qdii_lag' ? ' · 滞后' : ''}</span>`
-              : `<span class="mono ${freshColor}">${quoteLabel(m.quote)}</span>
-                 <span class="text-faint hidden sm:inline">估值 <span class="mono">${priceLabel(m.price)}</span></span>`}
-          </div>
-          ${showReference ? renderIntradayReference(m.record?.estimateDetails) : ''}
+    <tr class="row-hover transition-colors${h.id === activeTerminalHoldingId ? ' subtle-bg' : ''}"${h.id === activeTerminalHoldingId ? ' aria-current="true"' : ''}>
+      <td class="${isChild ? 'pl-8' : 'pl-4'} pr-2">
+        <div class="holding-identity">
+          <button type="button" class="holding-name font-medium text-main" title="${name} · ${nameAction}"
+            onclick="${selectHolding}">${name}</button>
+          <button type="button" class="holding-more" aria-label="${name}的账本与校准" title="账本与校准"
+            onclick="openHoldingDrawer(${eventArg(h.id)}, 'ledger')">⋯</button>
         </div>
+        <div class="text-[11px] text-faint">
+          <span class="mono" title="${escapeHtml(h.channel)}">${escapeHtml(h.code)}${accountSuffix(h)}</span>
+          ${dca ? `<button type="button" class="ml-1 hover:underline" onclick="openHoldingDrawer(${eventArg(h.id)}, 'dca')"
+            title="${escapeHtml(dca.freq)}${escapeHtml(dca.dayLabel)} · ${fmtMoneyInt(dca.amount)}">定投</button>` : ''}
+        </div>
+        ${showReference ? renderIntradayReference(m.record?.estimateDetails) : ''}
       </td>
-      <td class="py-3 px-2 text-right">
+      <td class="px-2 text-right" title="${valuationInfo}">
         <div class="mono font-medium">${fmtMoney(m.value)}</div>
-          <div class="mono text-[11px] text-faint">${fmtPct(weight, false)}</div>
+        <div class="mono text-[11px] text-faint">${fmtPct(weight, false)}</div>
       </td>
       <td class="py-3 px-2 text-right">${sharesCell}</td>
       <td class="py-3 px-2 text-right">
         <div class="mono font-medium ${signClass(m.dailyPnl)}">${fmtMoney(m.dailyPnl, true)}</div>
         <div class="mono text-[11px] ${signClass(m.dailyPct)}">${fmtPct(m.dailyPct)}</div>
       </td>
-      <td class="py-3 px-2 text-right">
+      <td class="pl-2 pr-4 text-right">
         <div class="mono font-medium ${signClass(m.totalPnl)}">${fmtMoney(m.totalPnl, true)}</div>
         <div class="mono text-[11px] ${signClass(m.totalPct)}">${fmtPct(m.totalPct)}</div>
-      </td>
-      <td class="py-3 pl-2 pr-4 text-right">
-        ${embed ? `<button type="button" onclick="event.stopPropagation(); selectPortfolioHolding(${eventArg(h.id)})"
-          class="text-[11px] px-2 py-1 rounded border border-hair whitespace-nowrap">${h.channel === '场外' ? '看净值' : '看图'}</button>` : ''}
-        <button onclick="event.stopPropagation(); openHoldingDrawer(${eventArg(h.id)}, 'ledger')"
-          class="opacity-70 group-hover:opacity-100 text-[11px] px-2 py-1 rounded border border-hair hover:bg-[var(--bg-subtle)] text-muted hover:text-main transition-all">
-          记一笔
-        </button>
       </td>
     </tr>
   `;
@@ -1826,10 +1808,15 @@ function toggleMergeUnderlying() {
   updatePreference('mergeUnderlying', !state.mergeUnderlying);
 }
 
-function toggleGroupExpand(underlying) {
+function toggleGroupExpand(underlying, control) {
+  const restoreFocus = control && control === document.activeElement;
   if (state.expandedGroups.has(underlying)) state.expandedGroups.delete(underlying);
   else state.expandedGroups.add(underlying);
   renderAll();
+  if (restoreFocus) {
+    const controls = document.querySelectorAll('[data-holding-group]');
+    Array.from(controls).find(button => button.dataset.holdingGroup === underlying)?.focus();
+  }
 }
 
 function toggleInlineCalibrate() {

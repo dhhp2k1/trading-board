@@ -1,8 +1,7 @@
-#terminalModes { --terminal-portfolio-ready: 1; border-bottom: 1px solid var(--line); }
+#terminalModes { --terminal-portfolio-ready: 1; }
 #terminalModes [aria-pressed="true"] { color: var(--text); background: var(--hl); }
 
-body.terminal-holdings:not(.mini) #watchHeading,
-body.terminal-holdings:not(.mini) #groupTabs,
+body.terminal-holdings:not(.mini) #watchGroup,
 body.terminal-holdings:not(.mini) #groupBrief,
 body.terminal-holdings:not(.mini) #heat,
 body.terminal-holdings:not(.mini) #watchScroll,

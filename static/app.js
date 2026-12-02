@@ -174,28 +174,13 @@ $("#ticker").addEventListener("click", (e) => {
 
 /* ---------- 自选列表 ---------- */
 function renderTabs() {
-  $("#groupTabs").innerHTML = Object.keys(state.groups).map((g) => {
-    const label = watchText(g);
-    const active = g === state.group;
-    return `<button data-g="${label}" title="${label}" aria-pressed="${active}" class="${active ? "on" : ""}">${label} <small class="muted">${state.groups[g].length}</small></button>`;
-  }).join("");
+  const picker = $("#watchGroup");
+  picker.replaceChildren(...Object.entries(state.groups).map(([group, members]) =>
+    new Option(group + " (" + members.length + ")", group)));
+  picker.value = state.group;
 }
-$("#groupTabs").addEventListener("click", (e) => {
-  const b = e.target.closest("button"); if (!b) return;
-  state.group = b.dataset.g; save(); renderTabs(); renderWatch(); refresh();
-});
-$("#groupTabs").addEventListener("dblclick", (e) => {
-  const b = e.target.closest("button"); if (!b) return;
-  const g = b.dataset.g;
-  const n = prompt(`重命名分组「${g}」（清空则删除该分组）`, g);
-  if (n === null) return;
-  if (!n.trim()) {
-    if (Object.keys(state.groups).length <= 1) return;
-    delete state.groups[g]; state.group = Object.keys(state.groups)[0];
-  } else if (n !== g) {
-    state.groups[n] = state.groups[g]; delete state.groups[g]; state.group = n;
-  }
-  save(); renderTabs(); renderWatch();
+$("#watchGroup").addEventListener("change", (e) => {
+  state.group = e.target.value; save(); renderWatch(); refresh();
 });
 
 function extTag(q) {
@@ -307,7 +292,6 @@ function renderWatch(prev = {}) {
         ${extended || premium}
       </td></tr>`;
   }).join("") : `<tr role="row" class="watch-empty"><td role="cell" colspan="${columns}">此分组暂无标的</td></tr>`;
-  $("#watchCount").textContent = `${list.length} 只`;
   if (L.view === "heat") renderHeat(list);
   needSparks(list);
   notifyGroupBrief(list);
@@ -1515,9 +1499,18 @@ addEventListener("resize", () => {
 addEventListener("wheel", (e) => {
   if (!e.ctrlKey || !e.deltaY) return;
   e.preventDefault();
-  // Let KLineChart handle Ctrl+wheel, including trackpad pinch gestures.
-  if (chart && $("#chart").contains(e.target)) return;
   e.stopPropagation();
+  if (chart && $("#chart").contains(e.target)) {
+    const main = chart.getDom(PRICE_PANE, "main");
+    if (!main) return;
+    const { left, top, width, height } = main.getBoundingClientRect();
+    const pixels = e.deltaY * (e.deltaMode === 1 ? 32 : e.deltaMode === 2 ? height : 1);
+    const limit = Math.log(1.4);
+    const factor = Math.exp(Math.max(-limit, Math.min(limit, -pixels * 0.012)));
+    const x = Math.max(0, Math.min(width, e.clientX - left));
+    chart.zoomAtCoordinate(factor, { x, y: e.clientY - top });
+    return;
+  }
   setZoom((state.zoom || 1) * (e.deltaY < 0 ? 1.1 : 1 / 1.1));
 }, { capture: true, passive: false });
 addEventListener("keydown", (e) => {

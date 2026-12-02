@@ -68,14 +68,23 @@ function createBoard() {
 const weekUrl = (symbol) => '/api/kline?s=' + symbol + '&p=week';
 const settle = () => new Promise(resolve => setImmediate(resolve));
 
-test('Ctrl+wheel reaches the main chart without changing board zoom', () => {
+test('Ctrl+wheel scales the main chart at the pointer without changing board zoom', () => {
   const chartTarget = {};
   const boardTarget = {};
   const chartElement = { contains: target => target === chartTarget };
   const pageZoom = [];
+  const chartZoom = [];
   const listeners = {};
   const sandbox = vm.createContext({
-    chart: {},
+    PRICE_PANE: 'candle_pane',
+    chart: {
+      getDom(pane, position) {
+        assert.equal(pane, 'candle_pane');
+        assert.equal(position, 'main');
+        return { getBoundingClientRect: () => ({ left: 100, top: 50, width: 600, height: 400 }) };
+      },
+      zoomAtCoordinate: (factor, { x, y }) => chartZoom.push([factor, x, y]),
+    },
     state: { zoom: 1 },
     $: selector => {
       assert.equal(selector, '#chart');
@@ -89,10 +98,10 @@ test('Ctrl+wheel reaches the main chart without changing board zoom', () => {
   assert.equal(options.capture, true);
   assert.equal(options.passive, false);
 
-  function wheel(target, ctrlKey) {
+  function wheel(target, ctrlKey, deltaY = -2, deltaMode = 0) {
     const effects = [];
     handler({
-      target, ctrlKey, deltaY: -25,
+      target, ctrlKey, deltaY, deltaMode, clientX: 220, clientY: 130,
       preventDefault: () => effects.push('preventDefault'),
       stopPropagation: () => effects.push('stopPropagation'),
     });
@@ -100,7 +109,16 @@ test('Ctrl+wheel reaches the main chart without changing board zoom', () => {
   }
 
   assert.deepEqual(wheel(chartTarget, false), []);
-  assert.deepEqual(wheel(chartTarget, true), ['preventDefault']);
+  assert.deepEqual(wheel(chartTarget, true), ['preventDefault', 'stopPropagation']);
+  wheel(chartTarget, true, 0.5, 1);
+  wheel(chartTarget, true, 1, 2);
+  wheel(chartTarget, true, -100);
+  assert.deepEqual(chartZoom, [
+    [Math.exp(0.024), 120, 80],
+    [Math.exp(-0.192), 120, 80],
+    [Math.exp(-Math.log(1.4)), 120, 80],
+    [1.4, 120, 80],
+  ]);
   assert.deepEqual(pageZoom, []);
   assert.deepEqual(wheel(boardTarget, true), ['preventDefault', 'stopPropagation']);
   sandbox.chart = null;
