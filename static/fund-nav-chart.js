@@ -11,11 +11,55 @@ function createFundNavView(byId) {
   const changeValue = byId("terminalNavChangeValue");
   const periodButtons = [...byId("terminalNavPeriods").querySelectorAll("button")];
   const coverage = byId("terminalNavCoverage");
+  const scrubber = byId("fundNavScrubber");
+  const pointInput = byId("fundNavPoint");
+  const readout = byId("fundNavReadout");
   const status = byId("terminalNavStatus");
   const day = 86_400_000;
   const cache = new Map();
   let position = null, code = null, request = null, period = 31;
   let chart, chartFailed = false, seriesKey = "", fitted = true;
+
+  let inspectedDate = null;
+
+  function readPoint(index, active) {
+    const bars = chart.getDataList();
+    const bar = bars[index];
+    if (!bar) return;
+    const text = bar.boardTime + " · 净值 " + bar.close.toFixed(4);
+    inspectedDate = active ? bar.boardTime : null;
+    pointInput.max = String(bars.length - 1);
+    pointInput.value = String(index);
+    pointInput.setAttribute("aria-valuetext", text);
+    readout.textContent = text;
+    readout.hidden = !active;
+    coverage.hidden = active;
+  }
+
+  function pointAtSlider() {
+    const index = Number(pointInput.value);
+    const bar = chart.getDataList()[index];
+    if (!bar) return;
+    const point = { dataIndex: index, value: bar.close };
+    const pixel = () => chart.convertToPixel(point, { paneId: PRICE_PANE });
+    let cursor = pixel();
+    if (cursor.x < 0 || cursor.x >= chart.getSize(PRICE_PANE, "main").width) {
+      chart.scrollToDataIndex(index);
+      cursor = pixel();
+    }
+    chart.executeAction("onCrosshairChange", { ...cursor, paneId: PRICE_PANE });
+    readPoint(index, true);
+  }
+
+  pointInput.addEventListener("input", pointAtSlider);
+  pointInput.addEventListener("focus", pointAtSlider);
+  function leavePoint() {
+    if (!chart || host.hidden) return;
+    chart.executeAction("onCrosshairChange", { paneId: "" });
+    readPoint(chart.getDataList().length - 1, false);
+  }
+  pointInput.addEventListener("blur", leavePoint);
+  host.addEventListener("pointerleave", leavePoint);
 
   function normalize(points) {
     const byDate = new Map();
@@ -86,6 +130,13 @@ function createFundNavView(byId) {
       xAxis: { tickText: { family: CHART_FONT, size: 11 } },
       yAxis: { tickText: { family: CHART_FONT, size: 11 } },
     });
+    chart.subscribeAction("onCrosshairChange", point => {
+      if (point.realDataIndex === point.dataIndex && point.paneId === PRICE_PANE) {
+        readPoint(point.dataIndex, true);
+      } else {
+        readPoint(chart.getDataList().length - 1, false);
+      }
+    });
     const leaveFit = () => { fitted = false; };
     chart.subscribeAction("onZoom", leaveFit);
     chart.subscribeAction("onScroll", leaveFit);
@@ -116,6 +167,8 @@ function createFundNavView(byId) {
       chart.setOffsetRightDistance(Math.max(0, offset * spacing));
       if (offset < 0) chart.scrollByDistance(-offset * spacing);
     }
+    const index = inspectedDate ? bars.findIndex(bar => bar.boardTime === inspectedDate) : -1;
+    readPoint(index >= 0 ? index : bars.length - 1, index >= 0);
     seriesKey = key;
   }
 
@@ -145,7 +198,11 @@ function createFundNavView(byId) {
     const failed = cache.get(code)?.failed && !request;
     retry.hidden = !failed;
     host.hidden = visible.length < 2 || chartFailed;
+    scrubber.hidden = host.hidden;
     if (host.hidden) {
+      inspectedDate = null;
+      readout.hidden = true;
+      coverage.hidden = false;
       setStatus(chartFailed ? "净值图暂不可用" : request ? "正在加载净值历史" : failed ? "净值历史加载失败" : points.length ? "仅有一个可用净值点" : "暂无可绘制的净值历史");
       return;
     }
@@ -156,7 +213,8 @@ function createFundNavView(byId) {
     } catch (error) {
       console.warn("净值图初始化失败", error);
       chartFailed = true;
-      host.hidden = true;
+      host.hidden = scrubber.hidden = readout.hidden = true;
+      coverage.hidden = false;
       setStatus("净值图暂不可用");
     }
   }
@@ -188,6 +246,7 @@ function createFundNavView(byId) {
 
   for (const button of periodButtons) {
     button.addEventListener("click", () => {
+      inspectedDate = null;
       period = Number(button.dataset.navPeriod);
       fitted = true;
       seriesKey = "";
@@ -210,6 +269,7 @@ function createFundNavView(byId) {
         request = null;
         seriesKey = "";
         fitted = true;
+        inspectedDate = null;
         period = 31;
       }
       position = next;

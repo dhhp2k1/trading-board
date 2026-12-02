@@ -172,7 +172,13 @@
           <span id="terminalNavStatus" role="status" hidden></span>
           <button type="button" id="fundNavRetry" hidden>重新加载</button>
         </div>
-        <div id="terminalNavCoverage"></div>
+        <div class="fund-chart-footer">
+          <span id="terminalNavCoverage"></span>
+          <span id="fundNavReadout" hidden></span>
+          <label id="fundNavScrubber" hidden>逐点查值
+            <input id="fundNavPoint" type="range" min="0" max="0" step="1" aria-label="按日期查阅单位净值">
+          </label>
+        </div>
       </section>
     </div>
   </section>

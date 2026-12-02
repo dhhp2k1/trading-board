@@ -86,7 +86,12 @@ body.terminal-otc:not(.mini) #right { display: none; }
 #terminalNavChart { height: clamp(16rem, 43vh, 35rem); min-height: 0; overflow: hidden; }
 .fund-chart-feedback { display: flex; gap: .75rem; align-items: center; color: var(--axis); }
 #terminalNavChart[hidden] + .fund-chart-feedback { justify-content: center; flex-wrap: wrap; min-height: 10rem; padding: 1rem; background: var(--input); }
-#terminalNavCoverage:not(:empty) { padding: .5rem 0; border-top: 1px solid var(--line); }
+.fund-chart-footer { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: .3rem .75rem; }
+.fund-chart-footer:has(#fundNavScrubber:not([hidden])) { border-top: 1px solid var(--line); padding-top: .45rem; }
+#fundNavScrubber:not([hidden]) { display: inline-flex; align-items: center; gap: .55rem; color: var(--axis); font-size: .9rem; }
+#fundNavPoint { width: clamp(5rem, 12cqw, 12rem); accent-color: var(--blue); padding: 0; margin: 0; }
+#fundNavReadout { color: var(--white); font-family: var(--mono); font-variant-numeric: tabular-nums; }
+#fundNavPoint:focus-visible { outline: 2px solid var(--blue); outline-offset: 2px; }
 .fund-layout :is(button, a):focus-visible, #terminalHoldings button:focus-visible { outline: 2px solid var(--blue); outline-offset: 1px; }
 
 .fund-position-jump { display: none; }

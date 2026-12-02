@@ -39,6 +39,8 @@ function createView({ chartAvailable = true } = {}) {
     convertToPixel() { return { x: 451 }; },
     setBarSpace(spacing) { events.push(['fit', spacing]); },
     setOffsetRightDistance(distance) { events.push(['offset', distance]); },
+    executeAction(type, point) { events.push([type, point.x]); },
+    scrollToDataIndex(index) { events.push(['scrollTo', index]); },
     scrollByDistance(distance) { events.push(['scroll', distance]); },
     applyNewData(next) {
       bars = next;
@@ -138,4 +140,26 @@ test('failed history retains the confirmed quote and retries without waiting for
   await refresh();
   assert.match(byId('terminalNavStatus').textContent, /暂无/);
   assert.equal(byId('terminalNavValue').textContent, '—');
+});
+
+test('chart inspection uses confirmed points in the selected range and resets between funds', () => {
+  const { byId, view, events, actions } = createView();
+  view.show({ code: '000369', navHistory: initial });
+  const input = byId('fundNavPoint');
+  assert.equal(input.max, '1');
+  assert.equal(byId('fundNavReadout').hidden, true);
+  assert.equal(byId('fundNavScrubber').hidden, false);
+  input.value = '0';
+  input.input();
+  assert.equal(input.attrs['aria-valuetext'], '2026-11-26 · 净值 1.0000');
+  assert.equal(byId('terminalNavCoverage').hidden, true);
+  assert.deepEqual(events.at(-1), ['onCrosshairChange', 451]);
+  actions.get('onCrosshairChange')({ paneId: 'candle_pane', dataIndex: 1, realDataIndex: 1 });
+  assert.equal(input.value, '1');
+  assert.equal(byId('fundNavReadout').textContent, '2026-11-30 · 净值 1.0200');
+  input.blur();
+  assert.equal(byId('terminalNavCoverage').hidden, false);
+  view.show({ code: '222222', navHistory: [] });
+  assert.equal(byId('fundNavScrubber').hidden, true);
+  assert.equal(byId('fundNavReadout').hidden, true);
 });
