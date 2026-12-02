@@ -68,6 +68,46 @@ function createBoard() {
 const weekUrl = (symbol) => '/api/kline?s=' + symbol + '&p=week';
 const settle = () => new Promise(resolve => setImmediate(resolve));
 
+test('Ctrl+wheel reaches the main chart without changing board zoom', () => {
+  const chartTarget = {};
+  const boardTarget = {};
+  const chartElement = { contains: target => target === chartTarget };
+  const pageZoom = [];
+  const listeners = {};
+  const sandbox = vm.createContext({
+    chart: {},
+    state: { zoom: 1 },
+    $: selector => {
+      assert.equal(selector, '#chart');
+      return chartElement;
+    },
+    setZoom: zoom => pageZoom.push(zoom),
+    addEventListener: (type, handler, options) => { listeners[type] = { handler, options }; },
+  });
+  vm.runInContext(section('addEventListener("wheel",', 'applyZoom(false);'), sandbox);
+  const { handler, options } = listeners.wheel;
+  assert.equal(options.capture, true);
+  assert.equal(options.passive, false);
+
+  function wheel(target, ctrlKey) {
+    const effects = [];
+    handler({
+      target, ctrlKey, deltaY: -25,
+      preventDefault: () => effects.push('preventDefault'),
+      stopPropagation: () => effects.push('stopPropagation'),
+    });
+    return effects;
+  }
+
+  assert.deepEqual(wheel(chartTarget, false), []);
+  assert.deepEqual(wheel(chartTarget, true), ['preventDefault']);
+  assert.deepEqual(pageZoom, []);
+  assert.deepEqual(wheel(boardTarget, true), ['preventDefault', 'stopPropagation']);
+  sandbox.chart = null;
+  assert.deepEqual(wheel(chartTarget, true), ['preventDefault', 'stopPropagation']);
+  assert.deepEqual(pageZoom, [1.1, 1.1]);
+});
+
 test('listed holding opens the active period, clears old layers, and discards an earlier response', async () => {
   const { sandbox, events, requests, legend } = createBoard();
   const board = sandbox.window.board;

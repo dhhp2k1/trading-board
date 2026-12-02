@@ -1515,6 +1515,8 @@ addEventListener("resize", () => {
 addEventListener("wheel", (e) => {
   if (!e.ctrlKey || !e.deltaY) return;
   e.preventDefault();
+  // Let KLineChart handle Ctrl+wheel, including trackpad pinch gestures.
+  if (chart && $("#chart").contains(e.target)) return;
   e.stopPropagation();
   setZoom((state.zoom || 1) * (e.deltaY < 0 ? 1.1 : 1 / 1.1));
 }, { capture: true, passive: false });
