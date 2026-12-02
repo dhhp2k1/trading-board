@@ -3,6 +3,8 @@ function createFundNavView(byId) {
   const name = byId("terminalNavTitle");
   const codeLabel = byId("terminalNavCode");
   const link = byId("terminalNavExternal");
+  const managerLink = byId("terminalNavManager");
+  const retry = byId("fundNavRetry");
   const valueLabel = byId("terminalNavValue");
   const dateLabel = byId("terminalNavDate");
   const changeLabel = byId("terminalNavChange");
@@ -19,7 +21,11 @@ function createFundNavView(byId) {
     const byDate = new Map();
     for (const point of Array.isArray(points) ? points : []) {
       if (!Array.isArray(point)) continue;
-      const [date, nav] = point;
+      // This manager URL is verified for 000369. Holding names may be user-defined.
+    managerLink.hidden = code !== "000369";
+    if (!managerLink.hidden) managerLink.href = "https://www.gffunds.com.cn/funds/?fundcode=" + code;
+    else managerLink.removeAttribute("href");
+    const [date, nav] = point;
       if (typeof date !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(date)
         || !Number.isFinite(nav) || nav <= 0) continue;
       const timestamp = chartTimestamp(date);
@@ -63,16 +69,16 @@ function createFundNavView(byId) {
   function initChart() {
     chart = window.klinecharts.init(host, { locale: "zh-CN", timezone: "UTC", styles: "dark" });
     if (!chart) throw new Error("Fund NAV chart initialization failed");
-    const accent = getComputedStyle(host).getPropertyValue("--accent").trim() || "#ffb000";
+    const accent = getComputedStyle(host).getPropertyValue("--blue").trim() || "#4fa3ff";
     chart.setPriceVolumePrecision(4, 0);
     chart.setStyles({
       candle: {
         type: "area",
         area: {
-          lineColor: accent, lineSize: 2, point: { show: false },
+          lineColor: accent, lineSize: 1.5, point: { show: false },
           backgroundColor: [
-            { offset: 0, color: "rgba(227,165,55,.18)" },
-            { offset: 1, color: "rgba(227,165,55,0)" },
+            { offset: 0, color: "rgba(79,163,255,.17)" },
+            { offset: 1, color: "rgba(79,163,255,0)" },
           ],
         },
         tooltip: { showRule: "none" }, priceMark: { show: false },
@@ -136,15 +142,17 @@ function createFundNavView(byId) {
     }
     const visible = points.filter(([date]) => chartTimestamp(date) >= end - period * day);
     coverage.textContent = visible.length > 1 ? visible[0][0] + " ~ " + visible.at(-1)[0] : "";
+    const failed = cache.get(code)?.failed && !request;
+    retry.hidden = !failed;
     host.hidden = visible.length < 2 || chartFailed;
     if (host.hidden) {
-      setStatus(chartFailed ? "净值图暂不可用" : request ? "正在加载净值历史" : "暂无可绘制的净值历史");
+      setStatus(chartFailed ? "净值图暂不可用" : request ? "正在加载净值历史" : failed ? "净值历史加载失败" : points.length ? "仅有一个可用净值点" : "暂无可绘制的净值历史");
       return;
     }
     try {
       if (!chart) initChart();
       replaceSeries(visible);
-      setStatus("");
+      setStatus(failed ? "历史更新失败，当前显示已有数据" : "");
     } catch (error) {
       console.warn("净值图初始化失败", error);
       chartFailed = true;
@@ -153,8 +161,8 @@ function createFundNavView(byId) {
     }
   }
 
-  function loadHistory() {
-    if (!code || request || Date.now() < (cache.get(code)?.expires || 0)) return;
+  function loadHistory(force = false) {
+    if (!code || request || (!force && Date.now() < (cache.get(code)?.expires || 0))) return;
     const requestedCode = code;
     const pending = new AbortController();
     request = pending;
@@ -165,13 +173,18 @@ function createFundNavView(byId) {
       cache.set(requestedCode, { points: normalize(result.points), expires: Date.now() + 300_000 });
     }).catch(() => {
       if (pending.signal.aborted) return;
-      cache.set(requestedCode, { points: cache.get(requestedCode)?.points || [], expires: Date.now() + 30_000 });
+      cache.set(requestedCode, { points: cache.get(requestedCode)?.points || [], failed: true, expires: Date.now() + 30_000 });
     }).finally(() => {
       if (request !== pending) return;
       request = null;
       render();
     });
   }
+
+  retry.addEventListener("click", () => {
+    loadHistory(true);
+    render();
+  });
 
   for (const button of periodButtons) {
     button.addEventListener("click", () => {

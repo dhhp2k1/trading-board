@@ -53,7 +53,7 @@ function createView({ chartAvailable = true } = {}) {
     console: { warn() {} },
     fetch(url, { signal }) {
       return new Promise(resolve => {
-        requests.push({ url, signal, respond: points => resolve({ ok: true, json: async () => ({ points }) }) });
+        requests.push({ url, signal, fail: () => resolve({ ok: false }), respond: points => resolve({ ok: true, json: async () => ({ points }) }) });
       });
     },
   });
@@ -114,4 +114,28 @@ test('the validated fund page remains accessible when the chart fails', () => {
   assert.equal(byId('terminalNavExternal').hidden, true);
   assert.equal(byId('terminalNavExternal').href, undefined);
   assert.equal(requests.length, 1);
+});
+
+test('failed history retains the confirmed quote and retries without waiting for cache expiry', async () => {
+  const { view, byId, requests } = createView();
+  view.show({ code: '000369', name: '账户中自定义的简称', navDate: '2026-12-01', nav: 2 });
+  assert.equal(byId('terminalNavManager').href, 'https://www.gffunds.com.cn/funds/?fundcode=000369');
+  assert.match(byId('terminalNavStatus').textContent, /正在加载/);
+  requests[0].fail();
+  await refresh();
+  assert.match(byId('terminalNavStatus').textContent, /加载失败/);
+  assert.equal(byId('terminalNavValue').textContent, '2.0000');
+  assert.equal(byId('fundNavRetry').hidden, false);
+  byId('fundNavRetry').click();
+  assert.equal(requests.length, 2);
+  requests[1].respond(initial);
+  await refresh();
+  assert.equal(byId('terminalNavChart').hidden, false);
+  assert.equal(byId('fundNavRetry').hidden, true);
+  view.show({ code: '123456', name: '广发自定义分组' });
+  assert.equal(byId('terminalNavManager').href, undefined);
+  requests[2].respond([]);
+  await refresh();
+  assert.match(byId('terminalNavStatus').textContent, /暂无/);
+  assert.equal(byId('terminalNavValue').textContent, '—');
 });

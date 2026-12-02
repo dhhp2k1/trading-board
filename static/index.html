@@ -133,30 +133,48 @@
   </section>
 
   <section id="terminalNav" class="panel" hidden aria-labelledby="terminalNavTitle">
-    <header class="fund-nav-header">
-      <div class="fund-nav-identity">
-        <h2 id="terminalNavTitle"></h2>
-        <span id="terminalNavCode" class="muted"></span>
-        <a id="terminalNavExternal" target="_blank" rel="noopener noreferrer" hidden>天天基金 ↗</a>
-      </div>
-      <div class="fund-nav-quote">
-        <span>单位净值</span>
-        <strong id="terminalNavValue">—</strong>
-        <time id="terminalNavDate" class="muted"></time>
-        <span id="terminalNavChange" hidden>净值较上期 <strong id="terminalNavChangeValue"></strong></span>
-      </div>
-    </header>
-    <div class="fund-nav-toolbar">
-      <div id="terminalNavPeriods" class="seg" role="group" aria-label="净值周期">
-        <button type="button" data-nav-period="31" aria-pressed="true">1月</button>
-        <button type="button" data-nav-period="92" aria-pressed="false" hidden>3月</button>
-        <button type="button" data-nav-period="183" aria-pressed="false" hidden>6月</button>
-        <button type="button" data-nav-period="365" aria-pressed="false" hidden>1年</button>
-      </div>
-      <span id="terminalNavCoverage" class="muted"></span>
+    <div class="fund-layout">
+      <header class="fund-nav-header">
+        <div class="fund-identity-line">
+          <span>场外基金 <span id="terminalNavCode"></span></span>
+          <div class="fund-links">
+            <a class="fund-position-jump" href="#fundPositionTitle">我的持仓 ↓</a>
+            <a id="terminalNavExternal" target="_blank" rel="noopener noreferrer" hidden>天天基金 ↗</a>
+            <a id="terminalNavManager" target="_blank" rel="noopener noreferrer" hidden>广发官网 ↗</a>
+          </div>
+        </div>
+        <h2 id="terminalNavTitle" tabindex="-1"></h2>
+        <div class="fund-quote-caption">最新确认单位净值 <time id="terminalNavDate"></time></div>
+        <div class="fund-quote-line">
+          <strong id="terminalNavValue">—</strong>
+          <span id="terminalNavChange" hidden><strong id="terminalNavChangeValue"></strong> 较上期</span>
+        </div>
+      </header>
+      <section class="fund-position" aria-labelledby="fundPositionTitle">
+        <div class="fund-section-title">
+          <h3 id="fundPositionTitle" tabindex="-1">我的持仓</h3><span id="fundPositionAccount"></span>
+        </div>
+        <div id="fundPositionMetrics"></div>
+        <p id="fundPositionBasis"></p>
+      </section>
+      <section class="fund-trend" aria-labelledby="fundTrendTitle">
+        <div class="fund-nav-toolbar">
+          <h3 id="fundTrendTitle">单位净值走势</h3>
+          <div id="terminalNavPeriods" role="group" aria-label="净值周期">
+            <button type="button" data-nav-period="31" aria-pressed="true">近1月</button>
+            <button type="button" data-nav-period="92" aria-pressed="false" hidden>近3月</button>
+            <button type="button" data-nav-period="183" aria-pressed="false" hidden>近6月</button>
+            <button type="button" data-nav-period="365" aria-pressed="false" hidden>近1年</button>
+          </div>
+        </div>
+        <div id="terminalNavChart" aria-label="单位净值走势"></div>
+        <div class="fund-chart-feedback">
+          <span id="terminalNavStatus" role="status" hidden></span>
+          <button type="button" id="fundNavRetry" hidden>重新加载</button>
+        </div>
+        <div id="terminalNavCoverage"></div>
+      </section>
     </div>
-    <div id="terminalNavChart" aria-label="单位净值走势"></div>
-    <p id="terminalNavStatus" class="muted" role="status" hidden></p>
   </section>
 
   <section id="terminalPortfolio" class="panel" hidden aria-label="全部持仓">

@@ -88,12 +88,14 @@
       const button = document.createElement("button");
       button.type = "button";
       button.textContent = position.name || position.code;
+      const identity = document.createElement("small");
+      identity.textContent = [position.code, position.account].filter(Boolean).join(" · ");
       button.title = [position.name, position.code, position.account].filter(Boolean).join(" · ");
       button.addEventListener("click", () => selectHoldingById(position.id));
       row.addEventListener("click", (event) => {
         if (!event.target.closest("button")) selectHoldingById(position.id);
       });
-      row.insertCell().append(button);
+      row.insertCell().append(button, identity);
       const changeCell = row.insertCell();
       changeCell.textContent = change(position.changePct);
       changeCell.classList.toggle("up", position.changePct > 0);
@@ -125,6 +127,7 @@
   function setSelectedHolding(id) {
     if (id === selectedHoldingId) return;
     selectedHoldingId = id;
+    nav.scrollTop = 0;
     markSelectedHolding();
     syncCockpitSelection();
   }
@@ -174,17 +177,22 @@
   }
 
   function renderHoldingDetails(position, otc) {
-    message(title, otc ? "持仓" : position.name || position.code);
     if (otc) {
-      metrics(detailBody, [
-        ["市值", money(position.value)],
+      message(byId("fundPositionAccount"), position.account || "");
+      metrics(byId("fundPositionMetrics"), [
+        ["持仓市值", money(position.value)],
+        ["持仓浮盈", pnl(position.pnl)],
         [weightLabel(), weight(position.weight)],
-        ["浮盈", pnl(position.pnl)],
+        ["持有份额", amount(position.shares)],
         ...(position.comparable && position.period && Number.isFinite(position.dailyPnl)
           ? [[position.period + "期内盈亏", pnl(position.dailyPnl)]] : []),
       ]);
+      const basis = summary.basis === "confirmed" || position.fallback ? "确认净值" : "盘中估算";
+      message(byId("fundPositionBasis"), position.covered
+        ? [basis + "口径", position.valuationDate].filter(Boolean).join(" · ") : "暂无可用估值");
       return;
     }
+    message(title, position.name || position.code);
     const confirmed = "确认收盘价";
     const intraday = "实时行情";
     let valuation = summary.basis === "intraday" ? intraday : confirmed;
@@ -214,7 +222,7 @@
     const otc = position?.channel === "场外";
     nav.hidden = !otc;
     document.body.classList.toggle("terminal-otc", otc);
-    details.hidden = !position;
+    details.hidden = !position || otc;
     chartWeight.hidden = !position || otc || !Number.isFinite(position.weight);
     if (!chartWeight.hidden) message(chartWeight, weightLabel() + " " + weight(position.weight));
     if (fundNav) fundNav.show(otc ? position : null);
@@ -266,7 +274,7 @@
   watch.addEventListener("click", () => chooseMode(false));
   holdings.addEventListener("click", () => chooseMode(true));
   window.addEventListener("board:mini", (event) => {
-    if (event.detail) { fundNav.show(null); return; }
+    if (event.detail) { fundNav?.show(null); return; }
     if (!preferredHoldings) return;
     if (left.hidden) setMode(true);
     else restoreSelection();
@@ -311,7 +319,13 @@
       && typeof data.code === "string") {
       const holding = positions.find((item) => data.id
         ? item.id === data.id : item.channel === data.channel && item.code === data.code);
-      if (holding) selectHolding(holding);
+      if (holding) {
+        selectHolding(holding);
+        if (holding.channel === "场外") {
+          nav.scrollTop = 0;
+          byId("terminalNavTitle").focus({ preventScroll: true });
+        }
+      }
     }
     if (data.type === "portfolio-summary") {
       if (data.ready === false && summary?.ready === true) {

@@ -38,17 +38,14 @@
 
       <!-- Right: Contextual Drawer Triggers & Utility Icons -->
       <div class="flex items-center gap-2 shrink-0">
-        <!-- Global DCA Drawer Trigger -->
-        <button onclick="openDcaDrawer()" class="btn-outline px-2.5 sm:px-3 py-1.5 rounded-lg text-xs font-medium flex items-center gap-1.5 transition-colors">
-          <svg class="w-3.5 h-3.5 text-muted" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
-          <span>定投计划</span>
-          <span id="top-dca-badge" class="mono text-[11px] px-1.5 py-0.2 rounded bg-accent-soft font-semibold">0</span>
-        </button>
-
-        <!-- Primary Action: Ledger & Calibration Drawer Trigger -->
-        <button onclick="openLedgerDrawer('tx')" class="btn-ink px-3 py-1.5 rounded-lg text-xs font-medium flex items-center gap-1.5 transition-opacity">
-          <span>+ 记一笔 / 账本</span>
-        </button>
+        <details id="portfolio-tools" class="portfolio-tools">
+          <summary class="btn-outline rounded-lg px-2.5 py-1.5 text-xs">持仓管理</summary>
+          <div>
+            <button type="button" onclick="openLedgerDrawer('tx')">记一笔 / 账本</button>
+            <button type="button" onclick="openDcaDrawer()">定投计划 <span id="top-dca-badge">0</span></button>
+            <button type="button" id="btn-inline-calibrate" onclick="toggleInlineCalibrate()"><span id="lbl-inline-calibrate">快速校准</span></button>
+          </div>
+        </details>
 
         <div class="h-4 w-px bg-[var(--border)] hidden sm:block mx-0.5"></div>
 
@@ -119,12 +116,6 @@
               <input id="search-input" oninput="setSearchQuery(this.value)" type="text" aria-label="搜索持仓" placeholder="名称或代码" class="field-input w-full rounded-lg pl-8 pr-3 py-1.5 text-xs" />
             </div>
             <div class="flex flex-wrap items-center gap-2 whitespace-nowrap">
-              <!-- Inline Calibration Mode Toggle -->
-              <button id="btn-inline-calibrate" onclick="toggleInlineCalibrate()" class="btn-outline px-2.5 py-1.5 rounded-lg text-xs font-medium flex items-center gap-1.5 transition-colors">
-                <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M17 3a2.85 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z"/></svg>
-                <span id="lbl-inline-calibrate">快速校准</span>
-              </button>
-
               <!-- Merge Same Underlying Toggle Switch -->
               <label class="flex items-center gap-2 px-2.5 py-1.5 rounded-lg border border-hair subtle-bg cursor-pointer select-none">
                 <span class="text-xs font-medium">合并标的</span>

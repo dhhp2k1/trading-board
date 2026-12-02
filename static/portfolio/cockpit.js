@@ -2245,6 +2245,18 @@ function showToast(msg) {
   setTimeout(() => el.remove(), 2400);
 }
 
+document.addEventListener('click', event => {
+  const tools = document.getElementById('portfolio-tools');
+  if (tools.open && (!tools.contains(event.target) || event.target.closest('button'))) tools.open = false;
+});
+document.addEventListener('keydown', event => {
+  const tools = document.getElementById('portfolio-tools');
+  if (event.key === 'Escape' && tools.open) {
+    tools.open = false;
+    tools.querySelector('summary').focus();
+  }
+});
+
 // Boot
 if (embed) {
   document.documentElement.dataset.embed = '1';

@@ -83,8 +83,9 @@ html[data-portfolio] .holdings-toolbar-controls {
 }
 html[data-portfolio] .holding-search { flex: 1 1 9rem; }
 html[data-portfolio] #calibrate-banner { margin-top: 6px; }
-html[data-portfolio] .portfolio-holdings { min-width: 470px; }
-html[data-portfolio] .portfolio-holdings :is(th, td) { padding-block: 6px; }
+html[data-portfolio] .portfolio-holdings { min-width: 38rem; }
+html[data-portfolio] .portfolio-holdings :is(th, td) { padding-block: 9px; }
+html[data-portfolio] .portfolio-holdings th { white-space: nowrap; }
 html[data-portfolio] .portfolio-holdings :is(th, td):not(:first-child) {
   white-space: nowrap;
 }
@@ -113,6 +114,15 @@ html[data-portfolio] .holding-more {
   color: var(--text-muted);
 }
 html[data-portfolio] .holding-more:hover { color: var(--text-main); background: var(--bg-hover); }
+html[data-portfolio] .portfolio-tools { position: relative; }
+html[data-portfolio] .portfolio-tools summary { cursor: pointer; white-space: nowrap; }
+html[data-portfolio] .portfolio-tools > div {
+  position: absolute; z-index: 2; right: 0; top: calc(100% + 4px); width: max-content;
+  padding: 4px; border: 1px solid var(--border-strong); background: var(--bg-card);
+}
+html[data-portfolio] .portfolio-tools button { display: block; width: 100%; padding: 7px 12px; text-align: left; }
+html[data-portfolio] .portfolio-tools button:is(:hover, :focus-visible) { background: var(--bg-hover); }
+html[data-portfolio] .portfolio-tools summary:focus-visible { outline: 2px solid var(--accent); }
 html[data-portfolio] .holding-reference {
   font-size: 11px;
   color: var(--text-muted);
