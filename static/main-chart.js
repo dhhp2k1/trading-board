@@ -30,6 +30,17 @@ function indicatorLineStyle(color, size = 1) {
   return { color, size, style: "solid", smooth: false, dashedValue: [2, 2] };
 }
 
+function zoomChartAtPointer(chart, event) {
+  const main = chart.getDom(PRICE_PANE, "main");
+  if (!main) return;
+  const { left, top, width, height } = main.getBoundingClientRect();
+  const pixels = event.deltaY * (event.deltaMode === 1 ? 32 : event.deltaMode === 2 ? height : 1);
+  const limit = Math.log(1.4);
+  const factor = Math.exp(Math.max(-limit, Math.min(limit, -pixels * 0.012)));
+  const x = Math.max(0, Math.min(width, event.clientX - left));
+  chart.zoomAtCoordinate(factor, { x, y: event.clientY - top });
+}
+
 function createMainChart(host, onResize) {
   const library = window.klinecharts;
   const chart = library.init(host, { locale: "zh-CN", timezone: "UTC", styles: "dark" });

@@ -22,9 +22,9 @@ from concurrent.futures import TimeoutError as FutureTimeout
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 
 # 版本戳：每次发版改这里。顶栏会显示，桌面启动器也用它判断后台跑的是不是旧版本
-VERSION = "0.8.35"
+VERSION = "0.8.36"
 CHANNEL = "next"
-BUILD = "2026-12-03 00:28"
+BUILD = "2026-12-03 00:47"
 
 PORT = int(os.environ.get("BOARD_PORT", "8765"))
 ROOT = os.path.dirname(os.path.abspath(__file__))
@@ -816,6 +816,14 @@ class Handler(SimpleHTTPRequestHandler):
                     return self.send_json(cached(("k", s, p, before), 300, lambda: older_kline(s, p, bv)))
                 ttl = 10 if p.startswith("m") else 60
                 return self.send_json(cached(("k", s, p), ttl, lambda: kline(s, p)))
+            if u.path == "/api/fund-nav":
+                codes = urllib.parse.parse_qs(u.query, keep_blank_values=True).get("code", [])
+                if len(codes) != 1 or not re.fullmatch(r"[0-9]{6}", codes[0]):
+                    return self.send_json({"error": "Invalid fund code"}, 400)
+                import portfolio_market
+                code = codes[0]
+                return self.send_json(cached(("fund-nav", code), 300,
+                                             lambda: portfolio_market.fund_nav_history(code, http_get=http_get)))
             if u.path == "/api/news":
                 if news is None:
                     return self.send_json({"error": "news.py 尚未就绪"}, 501)

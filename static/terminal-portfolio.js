@@ -17,10 +17,8 @@
   const overview = byId("terminalPortfolio");
   const frame = byId("terminalCockpit");
   const nav = byId("terminalNav");
-  const navTitle = byId("terminalNavTitle");
-  const navBody = byId("terminalNavBody");
+  const fundNav = typeof createFundNavView === "function" ? createFundNavView(byId) : null;
   const chartWeight = byId("terminalChartWeight");
-  const navWeight = byId("terminalNavWeight");
   const details = byId("terminalDetails");
   const title = byId("terminalDetailTitle");
   const detailBody = byId("terminalDetailBody");
@@ -28,7 +26,6 @@
   const number = new Intl.NumberFormat("zh-CN", { maximumFractionDigits: 6 });
   let positions = [], positionsKey = "", summary = null, selectedHoldingId = null;
   let sortKey = "metric", sortOrder = -1, metric = "weight", scrollTop = 0;
-  let renderedNav = "";
   let lastSettings = "";
   const privacyKey = "trading-board-terminal-privacy";
   let privacy = null;
@@ -176,60 +173,20 @@
     }
   }
 
-  function renderNavHistory(position) {
-    const history = new Map();
-    for (const point of Array.isArray(position.navHistory) ? position.navHistory : []) {
-      if (!Array.isArray(point)) continue;
-      const [date, nav] = point;
-      if (typeof date === "string" && /^\d{4}-\d{2}-\d{2}$/.test(date)
-        && Number.isFinite(Date.parse(date)) && Number.isFinite(nav) && nav > 0) history.set(date, nav);
+  function renderHoldingDetails(position, otc) {
+    message(title, otc ? "持仓" : position.name || position.code);
+    if (otc) {
+      metrics(detailBody, [
+        ["市值", money(position.value)],
+        [weightLabel(), weight(position.weight)],
+        ["浮盈", pnl(position.pnl)],
+        ...(position.comparable && position.period && Number.isFinite(position.dailyPnl)
+          ? [[position.period + "期内盈亏", pnl(position.dailyPnl)]] : []),
+      ]);
+      return;
     }
-    if (!history.size && position.navDate && Number.isFinite(position.nav) && position.nav > 0) {
-      history.set(position.navDate, position.nav);
-    }
-    const points = [...history].sort(([a], [b]) => a.localeCompare(b));
-    const heading = document.createElement("h3");
-    heading.textContent = "近期确认净值";
-    navBody.append(heading);
-    if (points.length > 1) {
-      const canvas = document.createElement("canvas");
-      canvas.className = "terminal-nav-chart";
-      canvas.width = 600;
-      canvas.height = 210;
-      canvas.setAttribute("role", "img");
-      canvas.setAttribute("aria-label", "确认净值走势，具体数值见下方列表");
-      navBody.append(canvas);
-      const context = canvas.getContext("2d");
-      if (context) {
-        const values = points.map((point) => point[1]);
-        const min = Math.min(...values), max = Math.max(...values);
-        const start = Date.parse(points[0][0]), end = Date.parse(points.at(-1)[0]);
-        context.beginPath();
-        context.lineWidth = 4;
-        context.strokeStyle = getComputedStyle(heading).color;
-        points.forEach(([date, nav], index) => {
-          const x = 10 + (Date.parse(date) - start) / (end - start || 1) * 580;
-          const y = 10 + (max === min ? 0.5 : (max - nav) / (max - min)) * 190;
-          if (index === 0) context.moveTo(x, y);
-          else context.lineTo(x, y);
-        });
-        context.stroke();
-      }
-    } else {
-      const note = document.createElement("p");
-      note.textContent = points.length ? "仅有一个确认净值记录" : "暂无近期确认净值";
-      navBody.append(note);
-    }
-    const list = document.createElement("div");
-    navBody.append(list);
-    metrics(list, points.reverse().map(([date, nav]) => [date, amount(nav)]));
-  }
-
-  function renderHoldingDetails(position) {
-    message(title, position.name || position.code);
-    const otc = position.channel === "场外";
-    const confirmed = otc ? "确认净值" : "确认收盘价";
-    const intraday = otc ? "盘中估算" : "盘中行情";
+    const confirmed = "确认收盘价";
+    const intraday = "实时行情";
     let valuation = summary.basis === "intraday" ? intraday : confirmed;
     if (position.fallback) valuation = "回退至" + confirmed;
     if (position.covered === false) valuation = "暂无可用估值";
@@ -248,33 +205,31 @@
       [weightLabel(), weight(position.weight)],
       ["本期盈亏", pnl(position.dailyPnl)],
       ["持仓浮盈", pnl(position.pnl)],
-      ...(otc ? [
-        ["确认净值", amount(position.nav)],
-        ["净值日期", position.navDate || "—"]
-      ] : [])
     ]);
   }
 
   function renderSelection() {
-    const position = left.hidden || !overview.hidden ? null
+    const position = left.hidden || !overview.hidden || document.body.classList.contains("mini") ? null
       : positions.find((item) => item.id === selectedHoldingId);
     const otc = position?.channel === "场外";
     nav.hidden = !otc;
     document.body.classList.toggle("terminal-otc", otc);
     details.hidden = !position;
-    chartWeight.hidden = !position || otc;
-    if (!position) return;
-    const badge = otc ? navWeight : chartWeight;
-    badge.hidden = !Number.isFinite(position.weight);
-    if (!badge.hidden) message(badge, weightLabel() + " " + weight(position.weight));
-    renderHoldingDetails(position);
-    if (!otc) return;
-    message(navTitle, (position.name || position.code) + " · 确认净值");
-    const key = JSON.stringify([position.id, position.navDate, position.nav, position.navHistory]);
-    if (key === renderedNav) return;
-    renderedNav = key;
-    navBody.replaceChildren();
-    renderNavHistory(position);
+    chartWeight.hidden = !position || otc || !Number.isFinite(position.weight);
+    if (!chartWeight.hidden) message(chartWeight, weightLabel() + " " + weight(position.weight));
+    if (fundNav) fundNav.show(otc ? position : null);
+    else if (otc) {
+      message(byId("terminalNavTitle"), position.name || position.code);
+      message(byId("terminalNavCode"), position.name ? position.code : "");
+      const external = byId("terminalNavExternal");
+      external.hidden = !/^[0-9]{6}$/.test(position.code);
+      if (!external.hidden) external.href = "https://fund.eastmoney.com/" + position.code + ".html";
+      byId("terminalNavChart").hidden = true;
+      const chartStatus = byId("terminalNavStatus");
+      message(chartStatus, "净值图暂不可用");
+      chartStatus.hidden = false;
+    }
+    if (position) renderHoldingDetails(position, otc);
   }
 
   function selectHolding(position) {
@@ -311,7 +266,8 @@
   watch.addEventListener("click", () => chooseMode(false));
   holdings.addEventListener("click", () => chooseMode(true));
   window.addEventListener("board:mini", (event) => {
-    if (event.detail || !preferredHoldings) return;
+    if (event.detail) { fundNav.show(null); return; }
+    if (!preferredHoldings) return;
     if (left.hidden) setMode(true);
     else restoreSelection();
   });

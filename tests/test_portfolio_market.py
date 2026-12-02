@@ -52,6 +52,77 @@ class PortfolioMarketTests(unittest.TestCase):
         return market.valuations(holdings, get_quotes=self.quotes, http_get=kwargs.pop("http_get", self.http),
                                  db_path=self.db, now=self.now, **kwargs)["valuations"]
 
+    def test_fund_nav_history_merges_valid_dated_rows_without_displacing_lsjz(self):
+        def http(url, **kwargs):
+            if "lsjz" in url:
+                self.assertIn("fundCode=000051&pageIndex=1&pageSize=20", url)
+                return json.dumps({"Data": {"LSJZList": [
+                    {"FSRQ": "2026-12-01", "DWJZ": "1.2"},
+                    {"FSRQ": "2026-12-02", "DWJZ": "1.3"},
+                    {"FSRQ": "2026-11-30", "DWJZ": "Infinity"},
+                    {"FSRQ": "2026-11-29", "DWJZ": True},
+                    {"FSRQ": "2025-11-30", "DWJZ": "1.0"},
+                ]}})
+            self.assertIn("/000051.js", url)
+            entries = [
+                {"x": int(datetime(2026, 12, 1, tzinfo=market.BJ).timestamp() * 1000), "y": 9},
+                {"x": int(datetime(2026, 11, 30, tzinfo=market.BJ).timestamp() * 1000), "y": 1.1},
+                {"x": "invalid", "y": 1},
+            ]
+            return f"var Data_netWorthTrend = {json.dumps(entries)};"
+
+        result = market.fund_nav_history("000051", http_get=http, now=self.now)
+        self.assertEqual(result["points"], [["2026-11-30", 1.1], ["2026-12-01", 1.2]])
+        self.assertEqual(result["source"], "东方财富")
+
+    def test_fund_nav_history_preserves_recent_rows_when_trend_is_unavailable(self):
+        def http(url, **kwargs):
+            if "pingzhongdata" in url:
+                raise TimeoutError()
+            return json.dumps({"Data": {"LSJZList": [
+                {"FSRQ": self.nav_date, "DWJZ": "1.2"},
+                {"FSRQ": "2026-11-26", "DWJZ": "1.1"},
+            ]}})
+
+        result = market.fund_nav_history("000051", http_get=http, now=self.now)
+        self.assertEqual(result["points"], [["2026-11-26", 1.1], ["2026-11-27", 1.2]])
+
+    def test_fund_nav_history_retries_pages_and_keeps_contiguous_history(self):
+        def http(url, **kwargs):
+            if "pingzhongdata" in url:
+                raise TimeoutError()
+            match = re.search(r"pageIndex=(\d+)&pageSize=20", url)
+            page = int(match[1])
+            if page == 2:
+                attempts.append(page)
+                if persistent or len(attempts) == 1:
+                    raise TimeoutError()
+            offsets = range((page - 1) * 20, min(page * 20, 66))
+            entries = [{"FSRQ": (self.now.date() - timedelta(days=offset)).isoformat(), "DWJZ": "1.2"}
+                       for offset in offsets]
+            return json.dumps({"Data": {"LSJZList": entries}})
+
+        for persistent, count, first_day in ((False, 66, "2026-09-27"), (True, 20, "2026-11-12")):
+            with self.subTest(persistent=persistent):
+                attempts = []
+                points = market.fund_nav_history("000051", http_get=http, now=self.now)["points"]
+                self.assertEqual(len(points), count)
+                self.assertEqual(points[0], [first_day, 1.2])
+                self.assertEqual(points[-1], ["2026-12-01", 1.2])
+
+    def test_fund_nav_history_unavailable_without_newest_page_or_trend(self):
+        calls = []
+
+        def http(url, **kwargs):
+            calls.append(url)
+            raise TimeoutError()
+
+        with self.assertRaisesRegex(OSError, "Fund NAV history unavailable"):
+            market.fund_nav_history("000051", http_get=http, now=self.now)
+        pages = [url for url in calls if "lsjz" in url]
+        self.assertEqual(len(pages), 2)
+        self.assertTrue(all("pageIndex=1" in page for page in pages))
+
     def test_listed_fund_uses_dated_unit_nav_and_keeps_market_and_iopv(self):
         row = self.valuations([self.etf])["listed"]
         self.assertEqual(row["confirmed"]["method"], "nav")

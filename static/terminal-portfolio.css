@@ -37,15 +37,31 @@ body.terminal-otc:not(.mini) #right > :not(#terminalDetails) { display: none; }
 .terminal-workspace { flex: 1; display: flex; min-height: 0; }
 #terminalCockpit { flex: 1; min-width: 0; border: 0; background: var(--panel); }
 #terminalNav { grid-column: 2; grid-row: 1; }
-#terminalNavTitle, #terminalDetailTitle { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+#terminalDetailTitle { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .terminal-chart-weight { flex: none; font-variant-numeric: tabular-nums; }
-#terminalDetailBody, #terminalNavBody { padding: .55rem .65rem; }
-#terminalNavBody { overflow: auto; }
+#terminalDetailBody { padding: .55rem .65rem; }
 .terminal-metrics { margin: .4rem 0 0; font-variant-numeric: tabular-nums; }
 .terminal-metrics > div { display: flex; flex-wrap: wrap; justify-content: space-between; gap: .25rem .55rem; }
 .terminal-metrics dd { margin: 0; }
-#terminalNavBody h3 { margin: 0 0 .5rem; font-size: 1rem; }
-.terminal-nav-chart { display: block; width: 100%; height: auto; border: 1px solid var(--line); }
+.fund-nav-header { flex: none; padding: .8rem .9rem .7rem; }
+.fund-nav-identity, .fund-nav-quote { display: flex; align-items: baseline; flex-wrap: wrap; gap: .25rem .6rem; }
+.fund-nav-identity h2 { margin: 0; overflow-wrap: anywhere; color: var(--white); font-size: 1.15rem; }
+#terminalNavExternal { color: var(--blue); white-space: nowrap; margin-left: auto; }
+.fund-nav-quote { margin-top: .35rem; font-variant-numeric: tabular-nums; }
+#terminalNavValue { color: var(--white); font-size: 1.6rem; }
+#terminalNavChange { margin-inline-start: .35rem; }
+.fund-nav-toolbar { flex: none; display: flex; align-items: center; flex-wrap: wrap; justify-content: space-between;
+  gap: .35rem .65rem; padding: .4rem .9rem; border-block: 1px solid var(--line); }
+#terminalNavPeriods { display: flex; gap: .2rem; }
+#terminalNavPeriods button { border: 1px solid transparent; background: none; padding: .2rem .45rem; white-space: nowrap; }
+#terminalNavPeriods button[aria-pressed="true"]:not(:disabled) { border-color: var(--border2); background: var(--sel); }
+#terminalNavCoverage { font-size: .85rem; font-variant-numeric: tabular-nums; }
+#terminalNavChart { flex: 1; min-height: 0; overflow: hidden; }
+#terminalNavChart[hidden] { display: none; }
+#terminalNavStatus { margin: .75rem .9rem; }
+body.terminal-otc #terminalDetails .terminal-metrics { margin: 0; }
+body.terminal-otc #terminalDetails .terminal-metrics > div { padding: .45rem 0; border-bottom: 1px solid var(--line); }
+body.terminal-otc #terminalDetails .terminal-metrics dt { color: var(--muted); }
 
 @container board (max-width: max(700px, 53.84rem)) {
   #terminalPortfolio, #terminalNav { grid-column: 1; }

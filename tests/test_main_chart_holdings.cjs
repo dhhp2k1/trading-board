@@ -71,12 +71,12 @@ const settle = () => new Promise(resolve => setImmediate(resolve));
 test('Ctrl+wheel scales the main chart at the pointer without changing board zoom', () => {
   const chartTarget = {};
   const boardTarget = {};
+  const fundTarget = {};
   const chartElement = { contains: target => target === chartTarget };
   const pageZoom = [];
   const chartZoom = [];
   const listeners = {};
   const sandbox = vm.createContext({
-    PRICE_PANE: 'candle_pane',
     chart: {
       getDom(pane, position) {
         assert.equal(pane, 'candle_pane');
@@ -87,13 +87,14 @@ test('Ctrl+wheel scales the main chart at the pointer without changing board zoo
     },
     state: { zoom: 1 },
     $: selector => {
+      if (selector === '#terminalNavChart') return { contains: target => target === fundTarget };
       assert.equal(selector, '#chart');
       return chartElement;
     },
     setZoom: zoom => pageZoom.push(zoom),
     addEventListener: (type, handler, options) => { listeners[type] = { handler, options }; },
   });
-  vm.runInContext(section('addEventListener("wheel",', 'applyZoom(false);'), sandbox);
+  vm.runInContext(source('main-chart.js') + section('addEventListener("wheel",', 'applyZoom(false);'), sandbox);
   const { handler, options } = listeners.wheel;
   assert.equal(options.capture, true);
   assert.equal(options.passive, false);
@@ -109,6 +110,7 @@ test('Ctrl+wheel scales the main chart at the pointer without changing board zoo
   }
 
   assert.deepEqual(wheel(chartTarget, false), []);
+  assert.deepEqual(wheel(fundTarget, true), []);
   assert.deepEqual(wheel(chartTarget, true), ['preventDefault', 'stopPropagation']);
   wheel(chartTarget, true, 0.5, 1);
   wheel(chartTarget, true, 1, 2);

@@ -18,6 +18,11 @@ RETRY_SECONDS = 25
 SYMBOL = re.compile(r"(sh|sz|bj)\d{6}")
 FUND = re.compile(r"\d{6}")
 FUND_REFERER = "https://fundf10.eastmoney.com/"
+NAV_HISTORY_LIMIT = 300
+NAV_PAGE_SIZE = 20
+NAV_WORKERS = 4
+NAV_POOL = ThreadPoolExecutor(max_workers=NAV_WORKERS, thread_name_prefix="fund-nav")
+NAV_PROVIDER_ERRORS = (OSError, ValueError, TypeError, AttributeError, OverflowError)
 LINKS = {
     # 华夏沪深300ETF联接 2025 年年报及恒生科技 ETF 联接 2023 年中期报告。
     "000051": "sh510330", "005658": "sh510330", "022983": "sh510330",
@@ -123,37 +128,115 @@ def _rows(items, now):
     upper = now.date().isoformat()
     rows = {}
     for day, price in items:
-        day, price = _iso_day(day), positive(price)
+        if isinstance(price, bool):
+            continue
+        try:
+            day, price = _iso_day(day), positive(price)
+        except OverflowError:
+            continue
         if day and price and day <= upper:
             rows[day] = price
     return sorted(rows.items())
+
+
+def _nav_data(code, http_get, limit, *, page=1, timeout=3):
+    url = f"https://api.fund.eastmoney.com/f10/lsjz?fundCode={code}&pageIndex={page}&pageSize={limit}"
+    payload = json.loads(http_get(url, referer=FUND_REFERER, timeout=timeout))
+    return payload.get("Data") or {}
+
+
+def _nav_rows(data, now):
+    entries = data.get("LSJZList") or []
+    return _rows(((row.get("FSRQ"), row.get("DWJZ")) for row in entries
+                  if isinstance(row, dict)), now)
+
+
+def _nav_trend(code, http_get, now):
+    text = http_get(f"https://fund.eastmoney.com/pingzhongdata/{code}.js",
+                    referer="https://fund.eastmoney.com/", timeout=3)
+    match = re.search(r"Data_netWorthTrend\s*=\s*(\[.*?\]);", text, re.DOTALL)
+    if not match:
+        return []
+    entries = []
+    for row in json.loads(match[1]):
+        try:
+            stamp = datetime.fromtimestamp(row["x"] / 1000, BJ)
+        except (KeyError, OSError, OverflowError, TypeError, ValueError):
+            continue
+        entries.append((stamp.date().isoformat(), row.get("y")))
+    return _rows(entries, now)
+
+
+def _nav_history_page(code, http_get, now, page):
+    try:
+        data = _nav_data(code, http_get, NAV_PAGE_SIZE, page=page, timeout=5)
+        entries = data.get("LSJZList")
+        if isinstance(entries, list):
+            return _nav_rows(data, now), len(entries) < NAV_PAGE_SIZE
+    except NAV_PROVIDER_ERRORS:
+        pass
+    return None, False
+
+
+def fund_nav_history(code, *, http_get, now=None):
+    now = (now or datetime.now(BJ)).astimezone(BJ)
+    cutoff = (now.date() - timedelta(days=365)).isoformat()
+    first = NAV_POOL.submit(_nav_history_page, code, http_get, now, 1)
+    trend = NAV_POOL.submit(_nav_trend, code, http_get, now)
+    first_rows, last_page = first.result()
+    try:
+        rows = dict(trend.result())
+    except NAV_PROVIDER_ERRORS:
+        rows = {}
+    if first_rows is None:
+        # A second attempt for the newest rows reduces gaps at the current NAV.
+        first_rows, last_page = NAV_POOL.submit(_nav_history_page, code, http_get, now, 1).result()
+    recent = dict(first_rows or [])
+    trend_rows = {day: price for day, price in rows.items() if day >= cutoff}
+    trend_coverage = (now.date() - timedelta(days=351)).isoformat()
+    full_trend = (len(trend_rows) >= 180 and min(trend_rows) <= trend_coverage
+                  and (not recent or recent.keys() & trend_rows.keys()))
+    if first_rows is not None and not last_page and not full_trend:
+        max_pages = NAV_HISTORY_LIMIT // NAV_PAGE_SIZE
+        for start in range(2, max_pages + 1, NAV_WORKERS):
+            indexes = range(start, min(start + NAV_WORKERS, max_pages + 1))
+            pending = [NAV_POOL.submit(_nav_history_page, code, http_get, now, page) for page in indexes]
+            pages = [future.result() for future in pending]
+            retries = {page: NAV_POOL.submit(_nav_history_page, code, http_get, now, page)
+                       for page, (page_rows, _) in zip(indexes, pages) if page_rows is None}
+            for page, (page_rows, page_end) in zip(indexes, pages):
+                if page in retries:
+                    page_rows, page_end = retries[page].result()
+                if page_rows is None:
+                    last_page = True
+                    break
+                for day, price in page_rows:
+                    recent.setdefault(day, price)
+                if page_end or (page_rows and page_rows[0][0] <= cutoff):
+                    last_page = True
+                    break
+            if last_page:
+                break
+    # Only combine partial feeds where their dates overlap.
+    rows = trend_rows if full_trend or not recent or recent.keys() & trend_rows.keys() else {}
+    rows.update(recent)
+    points = [[day, rows[day]] for day in sorted(rows) if day >= cutoff][-NAV_HISTORY_LIMIT:]
+    if not points:
+        raise OSError("Fund NAV history unavailable")
+    return {"points": points, "source": "东方财富"}
 
 
 def _nav(code, http_get, now):
     nav_rows = []
     qdii = False
     try:
-        url = f"https://api.fund.eastmoney.com/f10/lsjz?fundCode={code}&pageIndex=1&pageSize=8"
-        payload = json.loads(http_get(url, referer=FUND_REFERER, timeout=3))
-        data = payload.get("Data") or {}
+        data = _nav_data(code, http_get, 8)
         qdii = data.get("FundType") == "007"
-        entries = data.get("LSJZList") or []
-        nav_rows = _rows(((row.get("FSRQ"), row.get("DWJZ")) for row in entries), now)
+        nav_rows = _nav_rows(data, now)
     except (OSError, ValueError, TypeError, AttributeError):
         pass
     if not nav_rows:
-        text = http_get(f"https://fund.eastmoney.com/pingzhongdata/{code}.js",
-                        referer="https://fund.eastmoney.com/", timeout=3)
-        match = re.search(r"Data_netWorthTrend\s*=\s*(\[.*?\]);", text, re.DOTALL)
-        if match:
-            entries = []
-            for row in json.loads(match[1]):
-                try:
-                    stamp = datetime.fromtimestamp(row["x"] / 1000, BJ)
-                except (KeyError, OSError, OverflowError, TypeError, ValueError):
-                    continue
-                entries.append((stamp.date().isoformat(), row.get("y")))
-            nav_rows = _rows(entries, now)
+        nav_rows = _nav_trend(code, http_get, now)
     if not nav_rows:
         return None
     day, price = nav_rows[-1]

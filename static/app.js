@@ -1498,17 +1498,11 @@ addEventListener("resize", () => {
 });
 addEventListener("wheel", (e) => {
   if (!e.ctrlKey || !e.deltaY) return;
+  if ($("#terminalNavChart")?.contains(e.target)) return;
   e.preventDefault();
   e.stopPropagation();
   if (chart && $("#chart").contains(e.target)) {
-    const main = chart.getDom(PRICE_PANE, "main");
-    if (!main) return;
-    const { left, top, width, height } = main.getBoundingClientRect();
-    const pixels = e.deltaY * (e.deltaMode === 1 ? 32 : e.deltaMode === 2 ? height : 1);
-    const limit = Math.log(1.4);
-    const factor = Math.exp(Math.max(-limit, Math.min(limit, -pixels * 0.012)));
-    const x = Math.max(0, Math.min(width, e.clientX - left));
-    chart.zoomAtCoordinate(factor, { x, y: e.clientY - top });
+    zoomChartAtPointer(chart, e);
     return;
   }
   setZoom((state.zoom || 1) * (e.deltaY < 0 ? 1.1 : 1 / 1.1));

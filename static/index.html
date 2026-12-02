@@ -133,8 +133,30 @@
   </section>
 
   <section id="terminalNav" class="panel" hidden aria-labelledby="terminalNavTitle">
-    <div class="ph panel-heading"><span id="terminalNavTitle"></span><span id="terminalNavWeight" class="terminal-chart-weight muted" hidden></span></div>
-    <div id="terminalNavBody"></div>
+    <header class="fund-nav-header">
+      <div class="fund-nav-identity">
+        <h2 id="terminalNavTitle"></h2>
+        <span id="terminalNavCode" class="muted"></span>
+        <a id="terminalNavExternal" target="_blank" rel="noopener noreferrer" hidden>天天基金 ↗</a>
+      </div>
+      <div class="fund-nav-quote">
+        <span>单位净值</span>
+        <strong id="terminalNavValue">—</strong>
+        <time id="terminalNavDate" class="muted"></time>
+        <span id="terminalNavChange" hidden>净值较上期 <strong id="terminalNavChangeValue"></strong></span>
+      </div>
+    </header>
+    <div class="fund-nav-toolbar">
+      <div id="terminalNavPeriods" class="seg" role="group" aria-label="净值周期">
+        <button type="button" data-nav-period="31" aria-pressed="true">1月</button>
+        <button type="button" data-nav-period="92" aria-pressed="false" hidden>3月</button>
+        <button type="button" data-nav-period="183" aria-pressed="false" hidden>6月</button>
+        <button type="button" data-nav-period="365" aria-pressed="false" hidden>1年</button>
+      </div>
+      <span id="terminalNavCoverage" class="muted"></span>
+    </div>
+    <div id="terminalNavChart" aria-label="单位净值走势"></div>
+    <p id="terminalNavStatus" class="muted" role="status" hidden></p>
   </section>
 
   <section id="terminalPortfolio" class="panel" hidden aria-label="全部持仓">
@@ -292,6 +314,7 @@
 <script src="chart-guide.js?v=0.8.20" onerror="void 0"></script>
 <script src="news.js?v=0.8.18" onerror="void 0"></script>
 <script src="ecocal.js?v=0.8.18" onerror="void 0"></script>
+<script defer src="fund-nav-chart.js"></script>
 <script defer src="terminal-portfolio.js"></script>
 </body>
 </html>

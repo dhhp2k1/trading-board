@@ -42,6 +42,21 @@ class PortfolioApiTests(TestCase):
         head, content = request.output.getvalue().split(b"\r\n\r\n", 1)
         return int(head.split(b" ")[1]), json.loads(content)
 
+    def test_fund_nav_route_preserves_leading_zeros_and_caches_results(self):
+        result = {"points": [["2026-12-01", 1.2]], "source": "东方财富"}
+        with patch("server._cache", {}), patch("portfolio_market.fund_nav_history", return_value=result) as load:
+            self.assertEqual(self.call("GET", "/api/fund-nav?code=000051"), (200, result))
+            self.assertEqual(self.call("GET", "/api/fund-nav?code=000051"), (200, result))
+            self.assertEqual(load.call_count, 1)
+            self.assertEqual(load.call_args.args, ("000051",))
+
+    def test_fund_nav_route_rejects_missing_unicode_and_duplicate_codes(self):
+        for query in ("", "?code=00051", "?code=%EF%BC%9000051", "?code=&code=000051"):
+            with self.subTest(query=query), patch("portfolio_market.fund_nav_history") as load:
+                status, _ = self.call("GET", "/api/fund-nav" + query)
+                self.assertEqual(status, 400)
+                load.assert_not_called()
+
     def test_round_trip_and_empty_market_snapshot(self):
         status, result = self.call("GET", "/api/portfolio")
         self.assertEqual(status, 200)
