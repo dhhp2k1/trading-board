@@ -1110,8 +1110,8 @@ function renderLeafRow(h, totalValue, isChild) {
         <div class="holding-identity">
           <button type="button" class="holding-name font-medium text-main" title="${name} · ${nameAction}"
             onclick="${selectHolding}">${name}</button>
-          <button type="button" class="holding-more" aria-label="${name}的账本与校准" title="账本与校准"
-            onclick="openHoldingDrawer(${eventArg(h.id)}, 'ledger')">⋯</button>
+          <button type="button" class="holding-more" aria-label="${name}的高级编辑" title="高级编辑"
+            onclick="openHoldingDrawer(${eventArg(h.id)}, 'advanced')">⋯</button>
         </div>
         <div class="text-[11px] text-faint">
           <span class="mono" title="${escapeHtml(h.channel)}">${escapeHtml(h.code)}${accountSuffix(h)}</span>
@@ -1377,6 +1377,25 @@ function renderHoldingDrawer() {
         <button type="submit" class="w-full py-2 rounded-lg font-medium btn-ink">保存定投设置</button>
       </form>
     `;
+  } else if (state.holdingDrawerTab === 'advanced') {
+    const classes = [...new Set([...Object.keys(DEFAULT_TARGETS), ...Object.keys(state.targetWeights), ...state.holdings.map(item => item.assetClass)])];
+    tabBody = `
+      <form onsubmit="editHolding(event, ${eventArg(h.id)}, ${state.revision})" class="space-y-3 text-xs">
+        <label class="block text-muted">资产类型
+          <input name="assetClass" required list="holding-asset-classes" value="${escapeHtml(h.assetClass)}"
+            class="field-input w-full rounded-lg px-3 py-2 mt-1" />
+        </label>
+        <datalist id="holding-asset-classes">
+          ${classes.map(value => `<option value="${escapeHtml(value)}"></option>`).join('')}
+        </datalist>
+        <label class="block text-muted">成本价
+          <input name="avgCost" type="number" min="0" step="any" inputmode="decimal"
+            ${state.privacy ? '' : `required value="${h.avgCost}"`}
+            class="field-input mono w-full rounded-lg px-3 py-2 mt-1" />
+        </label>
+        <button type="submit" class="w-full py-2 rounded-lg font-medium btn-ink">保存</button>
+      </form>
+    `;
   } else {
     tabBody = `
       <div class="space-y-5 text-xs">
@@ -1451,10 +1470,11 @@ function renderHoldingDrawer() {
     </div>
 
     <div class="px-4 pt-3">
-      <div class="seg-wrap rounded-lg p-0.5 grid grid-cols-3 text-xs">
+      <div class="seg-wrap rounded-lg p-0.5 grid grid-cols-4 text-xs">
         <button onclick="switchHoldingTab('overview')" class="py-1.5 rounded-md font-medium ${state.holdingDrawerTab === 'overview' ? 'seg-active' : 'text-muted'}">概览</button>
         <button onclick="switchHoldingTab('dca')" class="py-1.5 rounded-md font-medium ${state.holdingDrawerTab === 'dca' ? 'seg-active' : 'text-muted'}">定投设置</button>
         <button onclick="switchHoldingTab('ledger')" class="py-1.5 rounded-md font-medium ${state.holdingDrawerTab === 'ledger' ? 'seg-active' : 'text-muted'}">账本与校准</button>
+        <button onclick="switchHoldingTab('advanced')" class="py-1.5 rounded-md font-medium ${state.holdingDrawerTab === 'advanced' ? 'seg-active' : 'text-muted'}">高级编辑</button>
       </div>
     </div>
 
@@ -1970,6 +1990,31 @@ function calibrateSingleHolding(e, holdingId) {
   h.avgCost = parseFloat(document.getElementById('cal-cost').value) || 0;
   renderAll();
   showToast(`已完成 ${escapeHtml(h.name)} 持仓快照校准`);
+}
+
+function editHolding(e, holdingId, revision) {
+  e.preventDefault();
+  const h = state.holdings.find(item => item.id === holdingId);
+  if (!h) return;
+  const { assetClass, avgCost } = e.currentTarget.elements;
+  const category = assetClass.value.trim();
+  if (!category) {
+    showToast('请填写资产类型');
+    return;
+  }
+  const changes = {};
+  if (category !== assetClass.defaultValue) changes.assetClass = category;
+  if (avgCost.value !== '' && (avgCost.defaultValue === '' || Number(avgCost.value) !== Number(avgCost.defaultValue))) {
+    changes.avgCost = avgCost.value;
+  }
+  if (!Object.keys(changes).length) return;
+  if (!state.demo) {
+    return persist('holdings', { holdingId, revision, ...changes }, '持仓已保存');
+  }
+  if ('avgCost' in changes) changes.avgCost = Number(changes.avgCost);
+  Object.assign(h, changes);
+  renderAll();
+  showToast('持仓已保存');
 }
 
 function toggleNewDcaForm() {

@@ -78,6 +78,34 @@ class PortfolioLedgerTest(unittest.TestCase):
         self.assertEqual([row["id"] for row in self.ledger.export()["lots"]], ["first", "second", "after"])
         self.assertAlmostEqual(self.trade("sell", 0, 10, 4, side="sell")["holdings"][0]["totalCost"], 55)
 
+    def test_edit_holding_preserves_quantity_and_lot_dates(self):
+        self.trade("first", 60, 10, 1)
+        baseline = self.trade("second", 10, 10, 2)
+        lots = self.ledger.export()["lots"]
+        category = self.ledger.mutate("holdings", {
+            "holdingId": "fund", "assetClass": "海外权益", "revision": baseline["revision"],
+        })
+        self.assertEqual(self.ledger.export()["lots"], lots)
+        self.assertEqual(self.ledger.export()["calibrations"], [])
+        self.assertEqual(category["holdings"][0]["assetClass"], "海外权益")
+        with self.assertRaisesRegex(ValueError, "已更新"):
+            self.ledger.mutate("holdings", {"holdingId": "fund", "avgCost": "3", "revision": baseline["revision"]})
+        with self.assertRaises(ValueError):
+            self.ledger.mutate("holdings", {"holdingId": "fund", "assetClass": "商品", "avgCost": "-1"})
+        self.assertEqual(self.ledger.snapshot(), category)
+
+        view = self.ledger.mutate("holdings", {
+            "holdingId": "fund", "assetClass": "商品", "avgCost": "3.12345", "revision": category["revision"],
+        })
+        holding = view["holdings"][0]
+        self.assertEqual((holding["assetClass"], holding["avgCost"], holding["shares"], holding["freeShares"]),
+                         ("商品", 3.12345, 20, 10))
+        self.assertEqual(view["transactions"], baseline["transactions"])
+        self.assertEqual(Ledger(self.path).snapshot(), view)
+        def lot_identity(rows):
+            return [(row["id"], row["date"], row["shares"]) for row in rows]
+        self.assertEqual(lot_identity(self.ledger.export()["lots"]), lot_identity(lots))
+
     def test_import_preview_and_round_trip(self):
         self.trade("first", 60, 10, 1)
         self.ledger.mutate("preferences", {"colorMode": "cn", "valuationBasis": "confirmed"})

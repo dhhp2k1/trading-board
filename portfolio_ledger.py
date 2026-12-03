@@ -294,6 +294,8 @@ class Ledger:
                 self._transaction(data, payload)
             elif resource == "calibrations":
                 self._calibration(data, payload)
+            elif resource == "holdings":
+                self._edit_holding(data, payload)
             elif resource == "dca":
                 self._dca(data, payload)
             elif resource == "targets":
@@ -450,6 +452,16 @@ class Ledger:
                     raise ValueError("定投计划必须匹配买入持仓")
             rows[identifier]["dcaPlanId"] = plan_id
         self._set_fee_free(rows[identifier], fields)
+
+    def _edit_holding(self, data, payload):
+        holding_id = required_text(payload.get("holdingId"), "持仓编号")
+        if "assetClass" in payload:
+            asset_class = required_text(payload["assetClass"], "资产类型")
+            self._asset(data, {"holdingId": holding_id, "assetClass": asset_class})
+        if "avgCost" in payload:
+            self._calibration(data, {"holdingId": holding_id, "avgCost": payload["avgCost"]})
+        elif "assetClass" not in payload:
+            raise ValueError("请填写资产类型或成本价")
 
     def _calibration(self, data, payload, *, imported=False):
         rows = data["calibrations"]

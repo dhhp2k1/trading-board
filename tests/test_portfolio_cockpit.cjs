@@ -75,7 +75,7 @@ test('embedded portfolio reports independently scoped amounts, coverage, sort fi
   assert.equal(run.messages.at(-1).target, 'http://127.0.0.1:8765');
   const rows = run("document.getElementById('holdings-tbody').innerHTML");
   assert.match(rows, /class="holding-name[^"]*" title="[^"]*查看行情"\s+onclick="selectPortfolioHolding/);
-  assert.match(rows, /class="holding-more"[^>]+onclick="openHoldingDrawer[^"]*'ledger'/);
+  assert.match(rows, /class="holding-more"[^>]+onclick="openHoldingDrawer[^"]*'advanced'/);
   assert.doesNotMatch(rows, />(?:看图|看净值|记一笔)</);
   run("selectPortfolioHolding('a')");
   assert.deepEqual(latest(), { type: 'portfolio-select', id: 'a', code: '018147', name: '场外标的', channel: '场外', symbol: '018147' });
