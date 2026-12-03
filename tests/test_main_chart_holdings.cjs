@@ -68,6 +68,90 @@ function createBoard() {
 const weekUrl = (symbol) => '/api/kline?s=' + symbol + '&p=week';
 const settle = () => new Promise(resolve => setImmediate(resolve));
 
+test('holdings refresh updates cells without moving hovered or focused rows', () => {
+  const terminal = source('terminal-portfolio.js');
+  const document = { activeElement: null };
+  class Element {
+    constructor() {
+      this.children = [];
+      this.dataset = {};
+      this.listeners = {};
+      this.classList = { toggle() {} };
+    }
+    get rows() { return this.children; }
+    get cells() { return this.children; }
+    get firstElementChild() { return this.children[0] ?? null; }
+    get nextElementSibling() {
+      return this.parentElement?.children[this.parentElement.children.indexOf(this) + 1] ?? null;
+    }
+    get isConnected() { return Boolean(this.parentElement); }
+    insertBefore(child, next) {
+      child.remove();
+      const index = next ? this.children.indexOf(next) : this.children.length;
+      this.children.splice(index, 0, child);
+      child.parentElement = this;
+    }
+    append(...children) {
+      for (const child of children) this.insertBefore(child, null);
+    }
+    insertCell() {
+      const cell = new Element();
+      this.append(cell);
+      return cell;
+    }
+    remove() {
+      if (!this.parentElement) return;
+      this.parentElement.children.splice(this.parentElement.children.indexOf(this), 1);
+      this.parentElement = null;
+      if (this.contains(document.activeElement)) document.activeElement = null;
+    }
+    contains(element) {
+      return this === element || this.children.some(child => child.contains(element));
+    }
+    querySelector() { return this.firstElementChild; }
+    addEventListener(type, handler) { this.listeners[type] = handler; }
+    focus() { document.activeElement = this; }
+    toggleAttribute(name, value) { this[name] = value; }
+    setAttribute(name, value) { this[name] = value; }
+    removeAttribute(name) { delete this[name]; }
+  }
+  document.createElement = () => new Element();
+  const rows = new Element();
+  const scroll = { scrollTop: 165 };
+  const clicks = [];
+  const context = vm.createContext({ document, rows, scroll, clicks });
+  const run = (code) => vm.runInContext(code, context);
+  run(`
+    const left = { hidden: false };
+    let positions = [{ id: 'a', name: 'A', weight: 60 }, { id: 'b', name: 'B', weight: 40 }];
+    let sortKey = 'metric', sortOrder = -1, metric = 'weight', pointerInRows = false;
+    let selectedHoldingId = 'a';
+    const weight = String, change = String, pnl = String;
+    function message(element, text) { element.textContent = text; }
+    function selectHoldingById(id) { clicks.push(id); }
+    ${terminal.slice(terminal.indexOf('  function renderPositions('), terminal.indexOf('  function syncCockpitSelection('))}
+    renderPositions();
+  `);
+  const [a, b] = rows.rows;
+  const button = a.cells[0].firstElementChild;
+  run("pointerInRows = true; positions[0].weight = 20; positions[1].weight = 80; renderPositions()");
+  assert.deepEqual(rows.rows, [a, b]);
+  assert.equal(a.cells[2].textContent, '20');
+  assert.equal(scroll.scrollTop, 165);
+  assert.equal(button['aria-current'], 'true');
+  a.listeners.click();
+  assert.deepEqual(clicks, ['a']);
+
+  button.focus();
+  run("pointerInRows = false; renderPositions()");
+  assert.deepEqual(rows.rows, [a, b]);
+  assert.equal(document.activeElement, button);
+  run("renderPositions(true)");
+  assert.deepEqual(rows.rows, [b, a]);
+  assert.equal(document.activeElement, button);
+  assert.equal(scroll.scrollTop, 165);
+});
+
 test('Ctrl+wheel scales the main chart at the pointer without changing board zoom', () => {
   const chartTarget = {};
   const boardTarget = {};

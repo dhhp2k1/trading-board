@@ -93,6 +93,19 @@
     <!-- 1. KPI STRIP (4 Equal Cards) -->
     <section id="kpi-strip" class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4"></section>
 
+    <section class="card rounded-xl contribution-card" aria-labelledby="contribution-title">
+      <div class="contribution-header">
+        <h2 id="contribution-title" class="text-sm font-semibold">组合盈亏贡献</h2>
+        <span id="contribution-coverage" class="text-muted"></span>
+      </div>
+      <select id="contribution-period" class="field-input rounded-lg" aria-label="贡献口径与期间" onchange="renderContributions(true)" hidden></select>
+      <div id="contribution-summary" class="contribution-summary"></div>
+      <details id="contribution-details" hidden>
+        <summary>全部贡献</summary>
+        <ul id="contribution-list" class="contribution-list"></ul>
+      </details>
+    </section>
+
     <!-- 2. ASYMMETRIC TWO-COLUMN BOARD (~68% Left / ~32% Right) -->
     <section class="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
 

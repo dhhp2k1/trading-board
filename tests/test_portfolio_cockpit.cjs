@@ -18,7 +18,15 @@ function cockpit(search = '', { hidden = false, call = () => new Promise(() => {
     documentElement: { dataset: {} },
     addEventListener() {},
     getElementById(id) {
-      if (!nodes.has(id)) nodes.set(id, { classList: { toggle() {} }, dataset: {}, setAttribute() {} });
+      if (!nodes.has(id)) {
+        const attrs = new Map();
+        nodes.set(id, {
+          classList: { toggle() {} }, dataset: {}, rows: [], children: [],
+          closest() { return null; },
+          setAttribute(name, value) { attrs.set(name, value); },
+          getAttribute(name) { return attrs.get(name) ?? null; }
+        });
+      }
       return nodes.get(id);
     }
   };
@@ -102,6 +110,65 @@ test('embedded portfolio reports independently scoped amounts, coverage, sort fi
   assert.deepEqual(latest(), { type: 'portfolio-settings', privacy: false });
 });
 
+test('contribution ranks positions only within the same dated valuation method', () => {
+  const run = cockpit('?embed=1');
+  run(`
+    useSnapshot({}, true);
+    const rows = [
+      ['a', '甲', '场内', 'market', '2026-11-30', 12],
+      ['b', '乙', '场内', 'market', '2026-11-30', -5],
+      ['c', '丙', '场内', 'close', '2026-11-30', 30],
+      ['d', '丁', '场外', 'nav', '2026-11-30', 20],
+      ['e', '戊', '场外', 'public-estimate', '2026-11-30', -80],
+      ['f', '己', '场内', 'market', '2026-11-27', 90],
+      ['g', '庚', '场内', 'market', null, 500],
+      ['h', '辛', '场外', 'special-provider', '2026-11-30', null]
+    ];
+    for (const [id, name, channel, method, start, pnl] of rows) {
+      state.holdings.push({ id, name, channel, shares: 1, avgCost: 1 });
+      state.valuations[id] = { intraday: {
+        method, price: 2, marketValue: 2, periodComparable: pnl !== null,
+        periodStartDate: start, periodEndDate: '2026-12-01', periodPnl: pnl
+      } };
+    }
+    renderContributions();
+    document.getElementById('contribution-period').value = '场内行情/2026-11-30/2026-12-01';
+    renderContributions(true);
+  `);
+  const html = id => run(`document.getElementById('${id}').innerHTML`);
+  assert.equal(run('getContributionPeriods().periods.length'), 5);
+  assert.equal(run("document.getElementById('contribution-coverage').textContent"), '可比较 6/8');
+  assert.match(html('contribution-summary'), /\+¥7\.00/);
+  assert.match(html('contribution-summary'), /甲.*\+¥12\.00/);
+  assert.match(html('contribution-summary'), /乙.*-¥5\.00/);
+  assert.doesNotMatch(html('contribution-list'), /丙|丁|戊|己|庚|辛/);
+  assert.match(html('contribution-list'), /onclick="selectPortfolioHolding/);
+  const rankedBeforeRefresh = html('contribution-list');
+  run(`
+    const contributionControls = ['a', 'b'].map(id => ({
+      dataset: { contributionId: id }, lastElementChild: {}
+    }));
+    let contributionInteracting = true;
+    document.getElementById('contribution-period').closest = () => ({ matches: () => contributionInteracting });
+    document.getElementById('contribution-list').querySelectorAll = () => contributionControls;
+    document.getElementById('contribution-summary').querySelector = () => null;
+    state.valuations.a.intraday.periodPnl = 1;
+    state.valuations.b.intraday.periodPnl = 18;
+    renderContributions(false, true);
+  `);
+  assert.equal(html('contribution-list'), rankedBeforeRefresh);
+  assert.equal(run('contributionControls[1].lastElementChild.textContent'), '+¥18.00');
+  run('contributionInteracting = false; renderContributions(false, true);');
+  const rankedAfterRefresh = html('contribution-list');
+  assert.ok(rankedAfterRefresh.indexOf('data-contribution-id="b"') < rankedAfterRefresh.indexOf('data-contribution-id="a"'));
+  run('state.privacy = true; renderContributions();');
+  assert.match(html('contribution-summary'), /••••••/);
+  assert.doesNotMatch(html('contribution-summary') + html('contribution-list'), /¥|text-(?:up|down)|最大/);
+  run("state.valuationBasis = 'confirmed'; renderContributions();");
+  assert.match(html('contribution-summary'), /暂无可比期间/);
+  assert.equal(html('contribution-list'), '');
+});
+
 test('embedded boot masks amounts while loading and defaults to ledger privacy', async () => {
   const run = cockpit('?embed=1');
   assert.equal(run('state.privacy'), true);
@@ -178,7 +245,7 @@ test('a write only publishes a complete snapshot and rejects earlier reads with 
   assert.equal(latest().revision, 1);
   assert.equal(latest().positions[0].name, '旧标的');
   assert.equal(latest().value, 20);
-  assert.equal(run("document.getElementById('refresh-valuations').disabled"), true);
+  assert.equal(run("document.getElementById('refresh-valuations').getAttribute('aria-disabled')"), "true");
   await run(`
     setValuationBasis('confirmed');
     requests[1]({ ...snapshot(2, '新标的', 2), preferences: { valuationBasis: 'intraday' } });

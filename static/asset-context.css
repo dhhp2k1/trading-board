@@ -1,0 +1,27 @@
+#assetContext { flex: none; color: var(--white); }
+#assetContext[hidden] { display: none; }
+#assetContextTitle { overflow: hidden; text-overflow: ellipsis; }
+#assetContext section { padding: .45rem .65rem; border-bottom: 1px solid var(--line); }
+#assetContext h3 { margin: 0 0 .3rem; color: var(--text); font: 600 .91rem/1.35 var(--mono); }
+#assetContext ul { list-style: none; margin: 0; padding: 0; }
+#assetContext li + li { margin-top: .43rem; }
+#assetContext li > :first-child { color: var(--white); overflow-wrap: anywhere; }
+#assetContext a { text-decoration: underline; text-underline-offset: .12em; }
+#assetContext a:hover, #assetContext a:focus-visible { color: var(--text); }
+#assetContext small, #assetContext p { display: block; margin: .1rem 0 0; color: var(--axis); font-size: .83rem; }
+#assetContext .asset-diagnostics { padding: .42rem .65rem; border-bottom: 1px solid var(--line); color: var(--axis); font-size: .83rem; }
+#assetContext summary { cursor: pointer; }
+#contextOpen { display: none; }
+#contextDialog { width: min(30rem, 90vw); max-height: 78vh; overflow: auto; padding: .65rem; color: var(--text); background: var(--panel); border: 1px solid var(--line); }
+#contextDialog::backdrop { background: rgb(0 0 0 / 45%); }
+#contextDialog form { text-align: right; }
+@container board (max-width: max(1100px, 84.6rem)) {
+  body:not(.terminal-overview):not(.mini) #contextOpen:not([hidden]) { display: inline-block; }
+}
+
+@container board (width > max(1100px, 84.6rem)) {
+  body.terminal-otc:not(.mini) #right { display: flex; grid-column: 3; grid-row: 1; }
+  body.terminal-otc:not(.mini) #terminalNav { grid-column: 2; }
+  body.terminal-otc:not(.mini) #detail,
+  body.terminal-otc:not(.mini) #detailHeading { display: none; }
+}

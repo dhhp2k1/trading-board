@@ -36,6 +36,7 @@
     <div class="nw-foot"></div>`;
   const $n = (s) => root.querySelector(s);
   const list = $n(".nw-list");
+  const stockTab = $n('[data-tab="stock"]');
 
   /* ---------- 工具 ---------- */
   const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -293,6 +294,15 @@
   window.addEventListener("board:select", () => {
     lastSel = selected().sym;
     if (prefs.tab === "stock") { loadStock(false); renderBar(); } else stockSym = "";
+  });
+  window.addEventListener("board:fund-context", (event) => {
+    if (!stockTab) return;
+    stockTab.hidden = Boolean(event.detail);
+    if (event.detail && prefs.tab === "stock") {
+      prefs.tab = "flash";
+      unread = 0;
+      renderAll();
+    }
   });
   setInterval(() => {
     const s = selected().sym;

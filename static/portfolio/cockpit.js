@@ -229,6 +229,7 @@ let snapshotRequest;
 let minimumRevision = 0;
 let importPreferenceOverrides = null;
 let activeTerminalHoldingId = null;
+let lastDcaFeedMarkup;
 
 function postToTerminal(data) {
   if (embed && window.parent !== window) window.parent.postMessage(data, parentOrigin);
@@ -297,6 +298,7 @@ function publishPortfolioSummary(summary) {
       fallback: quote?.fallback === true,
       nav: channel === '场外' ? record?.confirmed?.price : undefined,
       navDate: channel === '场外' ? record?.confirmed?.date : undefined,
+      navSource: channel === '场外' ? record?.confirmed?.source : undefined,
       ...(navHistory.length ? { navHistory } : {}) };
   }) : [];
   const data = {
@@ -409,7 +411,7 @@ function refreshSnapshot({ manual = false, writePath } = {}) {
   const refreshButton = document.getElementById('refresh-valuations');
   const request = {};
   snapshotRequest = request;
-  refreshButton.disabled = true;
+  refreshButton.setAttribute('aria-disabled', 'true');
   request.promise = (async () => {
     try {
       const snapshot = unwrapSnapshot(await portfolioApi.call('/snapshot'));
@@ -428,18 +430,18 @@ function refreshSnapshot({ manual = false, writePath } = {}) {
       useSnapshot(snapshot, !state.ready || importPreferenceOverrides !== null, keepForms);
       importPreferenceOverrides = null;
       state.valuationError = '';
-      renderAll(keepForms);
+      renderAll(keepForms, false, keepForms);
       if (manual) showToast('组合快照已刷新');
       return true;
     } catch (error) {
       if (snapshotRequest !== request) return false;
       state.valuationError = '组合快照加载失败 · ' + error.message;
-      renderAll(true);
+      renderAll(true, false, true);
       return false;
     } finally {
       if (snapshotRequest === request) {
         snapshotRequest = null;
-        refreshButton.disabled = false;
+        refreshButton.setAttribute('aria-disabled', 'false');
       }
     }
   })();
@@ -508,7 +510,7 @@ function switchWorkspaceMode() {
   closeAllDrawers();
   ++modeSequence;
   snapshotRequest = null;
-  document.getElementById('refresh-valuations').disabled = false;
+  document.getElementById('refresh-valuations').setAttribute('aria-disabled', 'false');
   state.valuations = {};
   state.snapshotSummary = {};
   state.revision = null;
@@ -725,6 +727,120 @@ function summaryPeriodLabel(summary) {
   return period ? periodLabel(period.startDate, period.endDate) : dateLabel(summary.dailyDates);
 }
 
+function getContributionPeriods() {
+  const groups = new Map();
+  let total = 0;
+  let comparable = 0;
+  for (const holding of state.holdings) {
+    if (holding.shares <= 0) continue;
+    total++;
+    const { quote, dailyPnl, dailyQuality, periodStartDate, dailyDate } = getHoldingMetrics(holding);
+    const start = state.demo ? '2026-11-27' : periodStartDate;
+    if (dailyQuality !== 'complete' || !Number.isFinite(dailyPnl) || !start || !dailyDate || start >= dailyDate) continue;
+
+    const market = holding.channel === '场内';
+    const kind = {
+      market: '场内行情', close: '场内收盘', nav: market ? '场内基金净值' : '场外确认净值',
+      'etf-proxy': '场外估算', 'public-estimate': '场外估算', 'special-provider': '场外估算'
+    }[quote?.method] ?? (state.demo ? {
+      realtime: '场内行情', estimated: '场外估算', confirmed: market ? '场内收盘' : '场外确认净值'
+    }[quote?.freshness] : null);
+    if (!kind) continue;
+    const id = `${kind}/${start}/${dailyDate}`;
+    if (!groups.has(id)) groups.set(id, { id, kind, start, end: dailyDate, entries: [], pnl: 0 });
+    const group = groups.get(id);
+    group.entries.push({ holding, pnl: dailyPnl });
+    group.pnl += dailyPnl;
+    comparable++;
+  }
+  const periods = [...groups.values()].sort((a, b) => b.end.localeCompare(a.end)
+    || b.start.localeCompare(a.start) || a.kind.localeCompare(b.kind, 'zh-CN'));
+  return { periods, total, comparable };
+}
+
+function contributionAmountClass(pnl) {
+  return `mono ${state.privacy ? 'text-muted' : signClass(pnl)}`;
+}
+
+function contributionEntry({ holding, pnl }) {
+  const name = escapeHtml(holding.name);
+  const label = `${name}${accountSuffix(holding)}`;
+  const amount = `<span class="${contributionAmountClass(pnl)}">${fmtMoney(pnl, true)}</span>`;
+  const action = embed ? `selectPortfolioHolding(${eventArg(holding.id)})` : `openHoldingDrawer(${eventArg(holding.id)})`;
+  if (embed || state.demo) {
+    return `<button type="button" class="contribution-entry" data-contribution-id="${escapeHtml(holding.id)}" onclick="${action}" title="${label}"><span>${label}</span>${amount}</button>`;
+  }
+  return `<a class="contribution-entry" data-contribution-id="${escapeHtml(holding.id)}" href="/?portfolioHolding=${encodeURIComponent(holding.id)}" title="${label}"><span>${label}</span>${amount}</a>`;
+}
+
+const contributionMarkup = new WeakMap();
+let contributionRefreshPending = false;
+
+function setContributionMarkup(element, markup) {
+  if (contributionMarkup.get(element) === markup) return;
+  contributionMarkup.set(element, markup);
+  element.innerHTML = markup;
+}
+
+function renderContributions(periodChanged = false, liveRefresh = false) {
+  const { periods, total, comparable } = getContributionPeriods();
+  const select = document.getElementById('contribution-period');
+  const summary = document.getElementById('contribution-summary');
+  const details = document.getElementById('contribution-details');
+  const list = document.getElementById('contribution-list');
+  const previous = select.value;
+  const group = periods.find(period => period.id === previous) ?? periods[0];
+  const card = select.closest('.contribution-card');
+  if (liveRefresh && card?.matches(':hover, :focus-within')) {
+    contributionRefreshPending = true;
+    if (group && group.id === previous) {
+      const amounts = new Map(group.entries.map(entry => [entry.holding.id, entry.pnl]));
+      for (const control of list.querySelectorAll('[data-contribution-id]')) {
+        const amount = control.lastElementChild;
+        const value = amounts.get(control.dataset.contributionId);
+        amount.className = contributionAmountClass(value);
+        amount.textContent = fmtMoney(value, true);
+      }
+      contributionMarkup.delete(list);
+      const net = summary.querySelector('.contribution-net strong');
+      if (net) {
+        net.className = contributionAmountClass(group.pnl);
+        net.textContent = fmtMoney(group.pnl, true);
+        contributionMarkup.delete(summary);
+      }
+    }
+    return;
+  }
+  contributionRefreshPending = false;
+  if (!periodChanged) {
+    const options = periods.map(period => `<option value="${escapeHtml(period.id)}">${period.kind} · ${escapeHtml(periodLabel(period.start, period.end))}</option>`).join('');
+    setContributionMarkup(select, options);
+    select.value = group?.id ?? '';
+  }
+  select.hidden = !group;
+  document.getElementById('contribution-coverage').textContent = total ? `可比较 ${comparable}/${total}` : '';
+  details.hidden = !group;
+  if (!group) {
+    contributionMarkup.delete(summary);
+    summary.innerHTML = `<span class="text-muted">${!state.ready ? '等待组合快照' : total ? '暂无可比期间' : '暂无持仓'}</span>`;
+    details.open = false;
+    setContributionMarkup(list, '');
+    return;
+  }
+  const entries = [...group.entries].sort((a, b) => (state.privacy ? 0 : b.pnl - a.pnl)
+    || a.holding.name.localeCompare(b.holding.name, 'zh-CN') || a.holding.id.localeCompare(b.holding.id));
+  const net = `<div class="contribution-net"><span class="text-muted">净贡献</span><strong class="mono ${state.privacy ? 'text-muted' : signClass(group.pnl)}">${fmtMoney(group.pnl, true)}</strong></div>`;
+  let summaryContent = net;
+  if (!state.privacy) {
+    const best = entries.find(entry => entry.pnl > 0);
+    const worst = [...entries].reverse().find(entry => entry.pnl < 0);
+    summaryContent += [best, worst].map((entry, i) => `<div class="contribution-extreme"><span class="text-muted">${i ? '最大拖累' : '最大贡献'}</span>${entry ? contributionEntry(entry) : '<span class="text-muted">无</span>'}</div>`).join('');
+  }
+  setContributionMarkup(summary, summaryContent);
+  const listContent = entries.map(entry => `<li>${contributionEntry(entry)}</li>`).join('');
+  setContributionMarkup(list, listContent);
+}
+
 function priceLabel(price, form = false) {
   return Number.isFinite(price) ? price.toFixed(4) : form ? '' : '—';
 }
@@ -859,16 +975,17 @@ function getDcaForHolding(holdingId) {
 // ------------------------------------------------------------------------
 // 4. MASTER RENDER PIPELINE
 // ------------------------------------------------------------------------
-function renderAll(keepForms = false, privacyChanged = false) {
+function renderAll(keepForms = false, privacyChanged = false, liveRefresh = false) {
   const summary = getPortfolioSummary();
   renderTopBar(summary);
   renderKpis(summary);
-  if (!keepForms || !state.inlineCalibrate || privacyChanged) renderHoldingsTable(summary);
+  renderContributions(false, liveRefresh);
+  if (!keepForms || !state.inlineCalibrate || privacyChanged) renderHoldingsTable(summary, liveRefresh);
   if (!keepForms || !state.editingTargets) renderRebalanceCard(summary);
   renderUpcomingDcaFeed();
 
   // Re-render open drawer if any
-  if (state.activeDrawer === 'holding' && state.selectedHoldingId && (!keepForms || privacyChanged || state.holdingDrawerTab === 'overview')) renderHoldingDrawer();
+  if (state.activeDrawer === 'holding' && state.selectedHoldingId && (!keepForms || privacyChanged || state.holdingDrawerTab === 'overview')) renderHoldingDrawer(liveRefresh);
   if ((!keepForms || privacyChanged) && state.activeDrawer === 'dca') renderDcaDrawer();
   if ((!keepForms || privacyChanged) && state.activeDrawer === 'ledger') renderLedgerDrawer();
   publishPortfolioSummary(summary);
@@ -981,7 +1098,7 @@ function renderKpis(s) {
 // ------------------------------------------------------------------------
 // 6. UNIFIED HOLDINGS TABLE (Merge Underlying + Inline Calibration)
 // ------------------------------------------------------------------------
-function renderHoldingsTable(summary) {
+function renderHoldingsTable(summary, liveRefresh = false) {
   const q = state.searchQuery.trim().toLowerCase();
   const filtered = state.holdings.filter(h => {
     if (h.shares <= 0 && !state.inlineCalibrate) return false;
@@ -1002,7 +1119,7 @@ function renderHoldingsTable(summary) {
   }
 
   if (!state.mergeUnderlying) {
-    tbody.innerHTML = filtered.map(h => renderLeafRow(h, summary.totalValue, false)).join('');
+    updateHoldingRows(tbody, filtered.map(h => renderLeafRow(h, summary.totalValue, false)).join(''), liveRefresh);
     return;
   }
 
@@ -1028,7 +1145,7 @@ function renderHoldingsTable(summary) {
       const gWeight = summary.totalValue > 0 ? (gVal / summary.totalValue) * 100 : NaN;
 
       html += `
-        <tr class="subtle-bg">
+        <tr class="subtle-bg" data-row-key="group:${escapeHtml(underlying)}">
           <td class="pl-4 pr-2">
             <div class="holding-identity">
               <button type="button" class="holding-name font-semibold text-main" data-holding-group="${escapeHtml(underlying)}"
@@ -1069,7 +1186,51 @@ function renderHoldingsTable(summary) {
     }
   });
 
-  tbody.innerHTML = html;
+  updateHoldingRows(tbody, html, liveRefresh);
+}
+
+function updateHoldingRows(tbody, html, liveRefresh) {
+  if (!liveRefresh || !tbody.rows.length || !tbody.firstElementChild.dataset.rowKey) {
+    tbody.innerHTML = html;
+    return;
+  }
+  const next = tbody.cloneNode();
+  next.innerHTML = html;
+  const existing = new Map(Array.from(tbody.rows, row => [row.dataset.rowKey, row]));
+  const scroll = tbody.closest('.overflow-x-auto');
+  const scrollLeft = scroll.scrollLeft;
+  const focused = tbody.contains(document.activeElement) ? document.activeElement : null;
+  const action = focused?.getAttribute('onclick');
+  let cursor = tbody.firstElementChild;
+  for (const replacement of Array.from(next.rows)) {
+    const key = replacement.dataset.rowKey;
+    const row = existing.get(key);
+    if (!row) {
+      tbody.insertBefore(replacement, cursor);
+      continue;
+    }
+    existing.delete(key);
+    if (cursor !== row) tbody.insertBefore(row, cursor);
+    cursor = row.nextElementSibling;
+    for (const [index, cell] of Array.from(row.cells).entries()) {
+      const updated = replacement.cells[index];
+      if (cell.className !== updated.className) cell.className = updated.className;
+      if (cell.title !== updated.title) cell.title = updated.title;
+      if (cell.innerHTML === updated.innerHTML) continue;
+      // Refresh quote details without replacing the holding buttons above them.
+      const reference = index === 0 && cell.querySelector('.holding-reference');
+      const newReference = reference && updated.querySelector('.holding-reference');
+      if (newReference) reference.outerHTML = newReference.outerHTML;
+      if (cell.innerHTML !== updated.innerHTML) cell.innerHTML = updated.innerHTML;
+    }
+  }
+  for (const row of existing.values()) row.remove();
+  if (focused && document.activeElement !== focused) {
+    const control = focused.isConnected ? focused : Array.from(tbody.querySelectorAll('button[onclick]'))
+      .find(button => button.getAttribute('onclick') === action);
+    control?.focus({ preventScroll: true });
+  }
+  scroll.scrollLeft = scrollLeft;
 }
 
 function holdingGroupKey(h) {
@@ -1105,7 +1266,7 @@ function renderLeafRow(h, totalValue, isChild) {
     `;
 
   return `
-    <tr class="row-hover transition-colors${h.id === activeTerminalHoldingId ? ' subtle-bg' : ''}"${h.id === activeTerminalHoldingId ? ' aria-current="true"' : ''}>
+    <tr data-row-key="holding:${escapeHtml(h.id)}" class="row-hover transition-colors${h.id === activeTerminalHoldingId ? ' subtle-bg' : ''}"${h.id === activeTerminalHoldingId ? ' aria-current="true"' : ''}>
       <td class="${isChild ? 'pl-8' : 'pl-4'} pr-2">
         <div class="holding-identity">
           <button type="button" class="holding-name font-medium text-main" title="${name} · ${nameAction}"
@@ -1228,11 +1389,12 @@ function renderUpcomingDcaFeed() {
     .sort((a, b) => a.nextDate.localeCompare(b.nextDate));
 
   if (!activePlans.length) {
+    lastDcaFeedMarkup = undefined;
     feed.innerHTML = `<div class="text-xs text-faint py-4 text-center">暂无启用的定投计划</div>`;
     return;
   }
 
-  feed.innerHTML = activePlans.map(p => {
+  const markup = activePlans.map(p => {
     const h = state.holdings.find(x => x.id === p.holdingId);
     if (!h) return '';
     return `
@@ -1252,6 +1414,10 @@ function renderUpcomingDcaFeed() {
       </div>
     `;
   }).join('');
+  if (lastDcaFeedMarkup !== markup) {
+    lastDcaFeedMarkup = markup;
+    feed.innerHTML = markup;
+  }
 }
 
 // ------------------------------------------------------------------------
@@ -1264,7 +1430,7 @@ function openHoldingDrawer(holdingId, tab = 'overview') {
   renderHoldingDrawer();
 }
 
-function renderHoldingDrawer() {
+function renderHoldingDrawer(liveRefresh = false) {
   const h = state.holdings.find(x => x.id === state.selectedHoldingId);
   if (!h) return;
   const m = getHoldingMetrics(h);
@@ -1452,7 +1618,18 @@ function renderHoldingDrawer() {
     `;
   }
 
-  document.getElementById('drawer-holding-content').innerHTML = `
+  const drawer = document.getElementById('drawer-holding-content');
+  if (liveRefresh && state.holdingDrawerTab === 'overview' && drawer.children.length) {
+    const quote = drawer.querySelector('[data-holding-drawer-quote]');
+    quote.innerHTML = `<span class="mono font-medium">${priceLabel(m.price)}</span>
+      <span class="mono ${signClass(m.dailyPct)}">${fmtPct(m.dailyPct)}</span>`;
+    const content = drawer.lastElementChild;
+    const top = content.scrollTop;
+    content.innerHTML = tabBody;
+    content.scrollTop = top;
+    return;
+  }
+  drawer.innerHTML = `
     <div class="p-4 border-b border-hair flex items-start justify-between gap-3">
       <div>
         <div class="flex items-center gap-2">
@@ -1462,8 +1639,10 @@ function renderHoldingDrawer() {
         <div class="flex items-center gap-2 mt-1 text-xs">
           <span class="px-1.5 py-0.2 rounded subtle-bg text-muted">${escapeHtml(h.channel)}</span>
           <span class="text-faint">${escapeHtml(h.assetClass)}</span>
+          <span data-holding-drawer-quote>
             <span class="mono font-medium">${priceLabel(m.price)}</span>
-          <span class="mono ${signClass(m.dailyPct)}">${fmtPct(m.dailyPct)}</span>
+            <span class="mono ${signClass(m.dailyPct)}">${fmtPct(m.dailyPct)}</span>
+          </span>
         </div>
       </div>
       <button onclick="closeAllDrawers()" class="btn-outline p-1.5 rounded-lg text-xs">✕</button>
@@ -2288,6 +2467,16 @@ function showToast(msg) {
   const container = document.getElementById('toast-container');
   container.appendChild(el);
   setTimeout(() => el.remove(), 2400);
+}
+
+for (const eventType of ['pointerout', 'focusout']) {
+  document.addEventListener(eventType, event => {
+    if (!contributionRefreshPending) return;
+    const card = event.target.closest('.contribution-card');
+    if (card && !card.contains(event.relatedTarget)) {
+      queueMicrotask(() => renderContributions(false, true));
+    }
+  });
 }
 
 document.addEventListener('click', event => {

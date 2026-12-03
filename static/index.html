@@ -9,6 +9,7 @@
 <link rel="stylesheet" href="news.css?v=0.8.18">
 <link rel="stylesheet" href="ecocal.css?v=0.8.18">
 <link rel="stylesheet" href="terminal-portfolio.css">
+<link rel="stylesheet" href="asset-context.css">
 </head>
 <body>
 <div id="topbar">
@@ -190,11 +191,12 @@
   </section>
 
   <aside id="right" class="panel">
+    <section id="assetContext" hidden aria-labelledby="assetContextTitle"></section>
     <section id="terminalDetails" hidden aria-labelledby="terminalDetailTitle">
       <div class="ph panel-heading"><strong id="terminalDetailTitle"></strong></div>
       <div id="terminalDetailBody"></div>
     </section>
-    <div class="ph panel-heading">报价详情</div>
+    <div id="detailHeading" class="ph panel-heading">报价详情</div>
     <section id="detail" aria-labelledby="quoteTitle">
       <div id="detailQuote"></div>
       <div id="detailHistory"></div>
@@ -209,6 +211,7 @@
 <footer>
   <span id="status">启动中…</span>
   <span>
+    <button id="contextOpen" type="button" aria-haspopup="dialog" hidden>标的动态</button>
     <button id="btnLook" class="look" title="主题、自选栏显示方式">◐ 外观</button>
     刷新
     <select id="interval">
@@ -338,6 +341,10 @@
 <script src="chart-guide.js?v=0.8.20" onerror="void 0"></script>
 <script src="news.js?v=0.8.18" onerror="void 0"></script>
 <script src="ecocal.js?v=0.8.18" onerror="void 0"></script>
+<dialog id="contextDialog" aria-labelledby="assetContextTitle">
+  <form method="dialog"><button type="submit">关闭</button></form>
+</dialog>
+<script src="asset-context.js"></script>
 <script defer src="fund-nav-chart.js"></script>
 <script defer src="terminal-portfolio.js"></script>
 </body>

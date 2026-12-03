@@ -24,8 +24,9 @@
   const detailBody = byId("terminalDetailBody");
   const currency = new Intl.NumberFormat("zh-CN", { style: "currency", currency: "CNY" });
   const number = new Intl.NumberFormat("zh-CN", { maximumFractionDigits: 6 });
-  let positions = [], positionsKey = "", summary = null, selectedHoldingId = null;
+  let positions = [], summary = null, selectedHoldingId = null;
   let sortKey = "metric", sortOrder = -1, metric = "weight", scrollTop = 0;
+  let pointerInRows = false;
   let lastSettings = "";
   const privacyKey = "trading-board-terminal-privacy";
   let privacy = null;
@@ -65,49 +66,59 @@
     if (container.textContent !== list.textContent) container.replaceChildren(list);
   }
 
-  function renderPositions() {
+  function renderPositions(explicitSort = false) {
     if (left.hidden) return;
     const field = sortKey === "metric" ? metric : sortKey;
-    const key = JSON.stringify([sortKey, sortOrder, metric, positions.map((p) =>
-      [p.id, p.name, p.code, p.account, p.changePct, p[metric]])]);
-    if (key === positionsKey) return;
-    positionsKey = key;
-    const focusedId = rows.contains(document.activeElement)
-      ? document.activeElement.closest("tr").dataset.holdingId : null;
+    const focused = rows.contains(document.activeElement) ? document.activeElement : null;
     const top = scroll.scrollTop;
-    rows.replaceChildren();
+    const existing = new Map(Array.from(rows.rows, row => [row.dataset.holdingId, row]));
+    const freezeOrder = !explicitSort && (pointerInRows || focused);
+    const currentIds = new Set(positions.map(position => position.id));
+    for (const [id, row] of existing) {
+      if (!currentIds.has(id)) row.remove();
+    }
     const sorted = [...positions].sort((a, b) => {
       const first = a[field], second = b[field];
       if (!Number.isFinite(first)) return Number.isFinite(second) ? 1 : 0;
       if (!Number.isFinite(second)) return -1;
       return (first - second) * sortOrder;
     });
+    let nextRow = rows.firstElementChild;
     for (const position of sorted) {
-      const row = rows.insertRow();
-      row.dataset.holdingId = position.id;
-      const button = document.createElement("button");
-      button.type = "button";
-      button.textContent = position.name || position.code;
-      const identity = document.createElement("small");
+      const row = existing.get(position.id) || createPositionRow(position.id);
+      if (!freezeOrder) {
+        if (row !== nextRow) rows.insertBefore(row, nextRow);
+        nextRow = row.nextElementSibling;
+      } else if (!row.parentElement) {
+        rows.append(row);
+      }
+      const [identityCell, changeCell, metricCell] = row.cells;
+      const [button, identity] = identityCell.children;
+      message(button, position.name || position.code);
       identity.textContent = [position.code, position.account].filter(Boolean).join(" · ");
       button.title = [position.name, position.code, position.account].filter(Boolean).join(" · ");
-      button.addEventListener("click", () => selectHoldingById(position.id));
-      row.addEventListener("click", (event) => {
-        if (!event.target.closest("button")) selectHoldingById(position.id);
-      });
-      row.insertCell().append(button, identity);
-      const changeCell = row.insertCell();
-      changeCell.textContent = change(position.changePct);
+      message(changeCell, change(position.changePct));
       changeCell.classList.toggle("up", position.changePct > 0);
       changeCell.classList.toggle("down", position.changePct < 0);
-      const metricCell = row.insertCell();
-      metricCell.textContent = metric === "weight" ? weight(position.weight) : pnl(position.dailyPnl);
+      message(metricCell, metric === "weight" ? weight(position.weight) : pnl(position.dailyPnl));
       metricCell.classList.toggle("up", metric === "dailyPnl" && position.dailyPnl > 0);
       metricCell.classList.toggle("down", metric === "dailyPnl" && position.dailyPnl < 0);
-      if (position.id === focusedId) button.focus({ preventScroll: true });
     }
     markSelectedHolding();
+    if (focused?.isConnected && document.activeElement !== focused) focused.focus({ preventScroll: true });
     scroll.scrollTop = top;
+  }
+
+  function createPositionRow(id) {
+    const row = document.createElement("tr");
+    row.dataset.holdingId = id;
+    const button = document.createElement("button");
+    button.type = "button";
+    row.insertCell().append(button, document.createElement("small"));
+    row.insertCell();
+    row.insertCell();
+    row.addEventListener("click", () => selectHoldingById(id));
+    return row;
   }
 
   function markSelectedHolding() {
@@ -220,6 +231,9 @@
     const position = left.hidden || !overview.hidden || document.body.classList.contains("mini") ? null
       : positions.find((item) => item.id === selectedHoldingId);
     const otc = position?.channel === "场外";
+    window.dispatchEvent(new CustomEvent("board:fund-context", { detail: otc ? position : null }));
+    window.dispatchEvent(new CustomEvent("board:listed-context", { detail: position && !otc
+      ? { symbol: listedSymbol(position), name: position.name } : null }));
     nav.hidden = !otc;
     document.body.classList.toggle("terminal-otc", otc);
     details.hidden = !position || otc;
@@ -262,8 +276,20 @@
   }
 
   const modeKey = "trading-board-terminal-mode";
+  let requestedHoldingId = new URLSearchParams(window.location.search).get("portfolioHolding");
   let preferredHoldings = false;
   try { preferredHoldings = localStorage.getItem(modeKey) === "holdings"; } catch {}
+
+  function openRequestedHolding() {
+    if (!requestedHoldingId || summary?.ready !== true || document.body.classList.contains("mini")) return false;
+    const position = positions.find((item) => item.id === requestedHoldingId);
+    requestedHoldingId = null;
+    if (!position) return false;
+    preferredHoldings = true;
+    setMode(true);
+    selectHolding(position);
+    return true;
+  }
 
   function chooseMode(showHoldings) {
     preferredHoldings = showHoldings;
@@ -273,8 +299,17 @@
 
   watch.addEventListener("click", () => chooseMode(false));
   holdings.addEventListener("click", () => chooseMode(true));
+  rows.addEventListener("pointerenter", () => { pointerInRows = true; });
+  rows.addEventListener("pointerleave", () => {
+    pointerInRows = false;
+    renderPositions();
+  });
+  rows.addEventListener("focusout", (event) => {
+    if (!rows.contains(event.relatedTarget)) queueMicrotask(() => renderPositions());
+  });
   window.addEventListener("board:mini", (event) => {
     if (event.detail) { fundNav?.show(null); return; }
+    if (openRequestedHolding()) return;
     if (!preferredHoldings) return;
     if (left.hidden) setMode(true);
     else restoreSelection();
@@ -290,7 +325,7 @@
     metricToggle.setAttribute("aria-pressed", String(showingPnl));
     message(metricHeader, showingPnl ? "本期盈亏" : "仓位");
     metricHeader.title = showingPnl ? "本期盈亏" : weightLabel();
-    renderPositions();
+    renderPositions(true);
   });
   window.addEventListener("board:select", (event) => {
     if (left.hidden || document.body.classList.contains("mini")) return;
@@ -341,6 +376,7 @@
       if (selectedHoldingId !== null && !positions.some((item) => item.id === selectedHoldingId)) {
         setSelectedHolding(null);
       }
+      if (openRequestedHolding()) return;
       if (firstReady && !left.hidden && !document.body.classList.contains("mini")) restoreSelection();
       else renderSelection();
     }
@@ -360,7 +396,7 @@
       sortKey = key;
       for (const item of sortButtons) item.parentElement.removeAttribute("aria-sort");
       button.parentElement.setAttribute("aria-sort", sortOrder < 0 ? "descending" : "ascending");
-      renderPositions();
+      renderPositions(true);
     });
   }
   const color = document.body.classList.contains("greenUp") ? "intl" : "cn";

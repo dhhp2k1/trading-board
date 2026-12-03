@@ -29,13 +29,17 @@ import time
 import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET
+from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timedelta, timezone
 from email.utils import parsedate_to_datetime
 
 UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) TradingBoard/1.0"
 _POOL = ThreadPoolExecutor(max_workers=8)
 _cache = {}
 _lock = threading.Lock()
+_received = OrderedDict()
+_BJ = timezone(timedelta(hours=8))
 
 # 命中即标为"重要"的关键词（中英文）。可按自己口味增删。
 HOT_WORDS = [
@@ -70,6 +74,13 @@ def _cached(key, ttl, fn):
             return hit[1]
         raise
     with _lock:
+        received = int(time.time())
+        for item in val:
+            item_id = (item["src"], item["id"])
+            item["received"] = _received.setdefault(item_id, received)
+            _received.move_to_end(item_id)
+        while len(_received) > 10000:
+            _received.popitem(last=False)
         _cache[key] = (now, val)
     return val
 
@@ -320,8 +331,70 @@ def fetch_eastmoney(keyword, size=30):
     return out
 
 
-def stock_news(code, name):
+def fetch_notices(symbol, fund=False):
+    code = symbol.removeprefix("fund:") if symbol.startswith("fund:") else symbol[2:]
+    if fund:
+        query = urllib.parse.urlencode({"callback": "cb", "fundcode": code, "pageIndex": 1,
+                                       "pageSize": 15, "type": 0})
+        raw = _get("https://api.fund.eastmoney.com/f10/JJGG?" + query,
+                   referer="https://fundf10.eastmoney.com/").strip()
+        if raw.startswith("cb("):
+            raw = raw[3:].removesuffix(";").removesuffix(")")
+        payload = json.loads(raw)
+        if payload.get("Success") is False or "Data" not in payload:
+            raise ValueError("Invalid fund notice response")
+        rows = [(i.get("ID"), i.get("TITLE"), i.get("PUBLISHDATEDesc") or i.get("PUBLISHDATE"),
+                 None) for i in payload["Data"] or [] if i.get("FUNDCODE", code) == code]
+    else:
+        query = urllib.parse.urlencode({"sr": -1, "page_size": 15, "page_index": 1, "ann_type": "A",
+                                       "client_source": "web", "stock_list": code})
+        payload = json.loads(_get("https://np-anotice-stock.eastmoney.com/api/security/ann?" + query,
+                                  referer="https://data.eastmoney.com/"))
+        data = payload.get("data") or {}
+        if payload.get("success") == 0 or "list" not in data:
+            raise ValueError("Invalid security notice response")
+        rows = [(i.get("art_code"), i.get("title"), i.get("notice_date"), i.get("display_time"))
+                for i in data["list"] or []
+                if not i.get("codes") or any(x.get("stock_code") == code for x in i["codes"])]
+
+    out = []
+    for article, title, day, published in rows:
+        if not isinstance(article, str) or not re.fullmatch(r"AN[0-9]+", article) or not title:
+            continue
+        date = (day or "")[:10]
+        try:
+            time.strptime(date, "%Y-%m-%d")
+        except ValueError:
+            continue
+        display_time = str(published or "").replace("T", " ")[:19]
+        ts = 0
+        try:
+            if display_time[11:] != "00:00:00":
+                ts = int(time.mktime(time.strptime(display_time, "%Y-%m-%d %H:%M:%S"))) - _bj_offset_fix()
+        except ValueError:
+            pass
+        url = (f"https://fund.eastmoney.com/gonggao/{code},{article}.html" if fund
+               else f"https://data.eastmoney.com/notices/detail/{code}/{article}.html")
+        out.append({"id": f"notice:{article}", "src": "notice", "srcName": "天天基金" if fund else "东方财富",
+                    "kind": "notice", "time": ts, "date": date, "title": _strip(title),
+                    "text": "", "url": url, "level": 0, "tags": [], "symbols": [symbol]})
+    return out
+
+
+def contextual_news(code, name, etf=False):
+    fund = bool(re.fullmatch(r"fund:[0-9]{6}", code))
+    listed = bool(re.fullmatch(r"(?:sh|sz|bj)[0-9]{6}", code))
+    if fund:
+        return _run({"基金公告": lambda: _cached(("notice", code, True), 180, lambda: fetch_notices(code, True))})
+    return stock_news(code, name, notices=listed, fund_notices=listed and etf)
+
+
+def stock_news(code, name, *, notices=False, fund_notices=False):
     jobs = {}
+    if notices:
+        jobs["证券公告"] = lambda: _cached(("notice", code, False), 180, lambda: fetch_notices(code))
+    if fund_notices:
+        jobs["基金公告"] = lambda: _cached(("notice", code, True), 180, lambda: fetch_notices(code, True))
     is_cn = code[:2] in ("sh", "sz", "bj", "hk")
     if is_cn and (name or code):
         kw = name or code[2:]
@@ -582,13 +655,19 @@ def _run(jobs):
     # 去重：同一条快讯常被多家同时发，按标题/正文前 24 个字（去掉标点）合并，保留最早发出的那条，
     # 其他来源记在 also 里，重要度取最高
     seen, first, uniq = set(), {}, []
-    for it in sorted(items, key=lambda x: x["time"]):
+    def chronology(item):
+        stamp = item["time"]
+        day = item.get("date") or datetime.fromtimestamp(stamp, _BJ).date().isoformat()
+        return day, stamp
+
+    for it in sorted(items, key=chronology):
         if it["id"] in seen:
             continue
         seen.add(it["id"])
-        key = re.sub(r"[\W_]+", "", (it["title"] or it["text"]))[:24].lower()
-        prev = first.get(key) if len(key) >= 8 else None
-        if prev and abs(prev["time"] - it["time"]) < 3 * 3600:
+        headline = re.sub(r"[\W_]+", "", (it["title"] or it["text"])).lower()
+        key = ("notice", it["date"], headline) if it.get("kind") == "notice" else headline[:24]
+        prev = first.get(key) if len(headline) >= 8 or it.get("kind") == "notice" else None
+        if prev and (it.get("kind") == "notice" or abs(prev["time"] - it["time"]) < 3 * 3600):
             prev.setdefault("also", []).append(it["srcName"])
             prev.setdefault("alsoSrc", []).append(it["src"])
             prev["level"] = max(prev["level"], it["level"])
@@ -611,7 +690,11 @@ def handle(qs):
     limit = max(1, min(int(q("limit", "150") or 150), 500))
     code = q("s").strip()
     if code:
-        items, status = stock_news(code, q("n").strip())
+        name = q("n").strip()
+        if q("context") == "1":
+            items, status = contextual_news(code, name, etf=q("etf") == "1")
+        else:
+            items, status = stock_news(code, name)
         items = items[:limit]
         tr = _translator().apply(items) if q("tr", "1") != "0" else None
         return {"mode": "stock", "symbol": code, "items": items, "sources": status,
