@@ -21,7 +21,7 @@
     <div class="ph nw-head">
       <span class="nw-brand">资讯</span>
       <button class="nw-tab" data-tab="flash">快讯 <b class="nw-unread"></b></button>
-      <button class="nw-tab" data-tab="stock">个股</button>
+      <button class="nw-tab" data-tab="stock">标的报道</button>
       <span class="nw-sp"></span>
       <span class="nw-clock"></span>
       <button class="nw-btn" data-act="wide" title="放大 / 还原">⤢</button>
@@ -109,8 +109,7 @@
           title="${esc(bad ? "失败：" + s.error : a.name)}">${SRC_CODE[a.id] || a.id}</button>`;
       }).join("");
     } else {
-      const { sym, name } = selected();
-      srcs.innerHTML = `<span class="nw-sym">${esc(name || sym || "未选中")}</span>`;
+      srcs.replaceChildren();
     }
   }
 
@@ -223,7 +222,15 @@
     try {
       const j = await getJSON(`/api/news?s=${encodeURIComponent(sym)}&n=${encodeURIComponent(name)}${prefs.tr ? "" : "&tr=0"}`);
       if (sym !== stockSym) return;
-      stock = j.items; sources = j.sources || []; lastOk = Date.now(); trInfo = j.translate; quickRepoll();
+      const headlines = new Set();
+      stock = j.items.filter((item) => {
+        const headline = (item.title || item.text || "").normalize("NFKC").replace(/\s+/g, " ").trim();
+        if (!headline) return true;
+        if (headlines.has(headline)) return false;
+        headlines.add(headline);
+        return true;
+      });
+      sources = j.sources || []; lastOk = Date.now(); trInfo = j.translate; quickRepoll();
     } catch (e) {
       sources = [{ id: "server", ok: false, error: String(e.message || e) }];
     }

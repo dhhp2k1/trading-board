@@ -5,11 +5,11 @@
 <title>交易看板</title>
 <link rel="icon" href="img/logo.svg" type="image/svg+xml">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<link rel="stylesheet" href="style.css?v=0.8.22-terminal">
-<link rel="stylesheet" href="news.css?v=0.8.18">
+<link rel="stylesheet" href="style.css?v=0.8.42">
+<link rel="stylesheet" href="news.css?v=0.8.42">
 <link rel="stylesheet" href="ecocal.css?v=0.8.18">
-<link rel="stylesheet" href="terminal-portfolio.css">
-<link rel="stylesheet" href="asset-context.css">
+<link rel="stylesheet" href="terminal-portfolio.css?v=0.8.42">
+<link rel="stylesheet" href="asset-context.css?v=0.8.42">
 </head>
 <body>
 <div id="topbar">
@@ -191,27 +191,23 @@
   </section>
 
   <aside id="right" class="panel">
-    <section id="assetContext" hidden aria-labelledby="assetContextTitle"></section>
-    <section id="terminalDetails" hidden aria-labelledby="terminalDetailTitle">
-      <div class="ph panel-heading"><strong id="terminalDetailTitle"></strong></div>
-      <div id="terminalDetailBody"></div>
-    </section>
-    <div id="detailHeading" class="ph panel-heading">报价详情</div>
     <section id="detail" aria-labelledby="quoteTitle">
       <div id="detailQuote"></div>
       <div id="detailHistory"></div>
     </section>
-    <!-- 资讯面板：由"资讯"子任务在 news.js / news.css 中实现，这里只留容器 -->
+    <section id="terminalDetails" hidden aria-labelledby="terminalDetailTitle">
+      <div class="ph panel-heading"><strong id="terminalDetailTitle">持仓</strong></div>
+      <div id="terminalDetailBody"></div>
+    </section>
+    <details id="assetContext" hidden></details>
     <section id="news"></section>
-    <div class="ph"><span class="pn">4</span> 我的 Agent</div>
-    <div class="pad"><button id="btnAgent" disabled title="第 4 步接入">带上当前标的去问 Agent（待接入）</button></div>
   </aside>
 </main>
 
 <footer>
   <span id="status">启动中…</span>
   <span>
-    <button id="contextOpen" type="button" aria-haspopup="dialog" hidden>标的动态</button>
+    <button id="contextOpen" type="button" aria-haspopup="dialog" hidden>标的详情</button>
     <button id="btnLook" class="look" title="主题、自选栏显示方式">◐ 外观</button>
     刷新
     <select id="interval">
@@ -334,18 +330,18 @@
 <script src="klinecharts-9.8.12.js"></script>
 <script src="main-chart.js?v=0.8.21"></script>
 <script src="chart-drawings.js?v=klinechart" onerror="void 0"></script>
-<script src="app.js?v=0.8.22-terminal"></script>
+<script src="app.js?v=0.8.42"></script>
 <script src="group-brief.js" onerror="void 0"></script>
 <script src="etf-peers.js?v=0.8.19" onerror="void 0"></script>
 <script src="intraday-context.js?v=klinechart" onerror="void 0"></script>
 <script src="chart-guide.js?v=0.8.20" onerror="void 0"></script>
-<script src="news.js?v=0.8.18" onerror="void 0"></script>
+<script src="news.js?v=0.8.42" onerror="void 0"></script>
 <script src="ecocal.js?v=0.8.18" onerror="void 0"></script>
-<dialog id="contextDialog" aria-labelledby="assetContextTitle">
+<dialog id="contextDialog" aria-label="标的详情">
   <form method="dialog"><button type="submit">关闭</button></form>
 </dialog>
-<script src="asset-context.js" onerror="void 0"></script>
+<script src="asset-context.js?v=0.8.42" onerror="void 0"></script>
 <script defer src="fund-nav-chart.js" onerror="void 0"></script>
-<script defer src="terminal-portfolio.js" onerror="void 0"></script>
+<script defer src="terminal-portfolio.js?v=0.8.42" onerror="void 0"></script>
 </body>
 </html>

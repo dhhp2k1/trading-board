@@ -36,7 +36,6 @@
 #news .nw-chip.bad { text-decoration: line-through; color: var(--nw-red); }
 #news .nw-chip.bad.on { background: #5a1a12; color: var(--nw-text); border-color: var(--nw-red); }
 #news .nw-hot.on { background: var(--nw-red); border-color: var(--nw-red); color: #000; }
-.nw-sym { color: var(--nw-yellow); font-weight: 700; padding: 0 4px; }
 #news .nw-q { flex: 1; min-width: 60px; color: var(--nw-text); border: 1px solid var(--nw-line); background: #0d0d0d; height: 1.44rem; }
 #news .nw-q:focus { outline: none; border-color: var(--nw-amber-dim); }
 

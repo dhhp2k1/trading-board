@@ -36,7 +36,7 @@ test('context follows the asset across late responses and only renders linked ev
   });
 
   const [stock, calendar] = requests;
-  assert.match(document.getElementById('assetObservation').text, /390.*Yahoo/);
+  assert.match(stock.url, /context=notices/);
   select('sh510300');
   const etf = requests[2];
   assert.equal(stock.signal.aborted, true);
@@ -53,11 +53,12 @@ test('context follows the asset across late responses and only renders linked ev
 
   listeners.get('board:fund-context')({ detail: { code: '012061', name: '场外基金', nav: 1.1111, navDate: '2026-12-02', navSource: '来源' } });
   assert.equal(etf.signal.aborted, true);
-  assert.match(document.getElementById('assetObservation').text, /1\.1111.*2026-12-02.*来源/);
+  assert.equal(document.getElementById('assetContextSummary').text, '公告');
   const fund = requests[3];
   const notice = { title: '基金正式公告', date: '2026-12-02', kind: 'notice', srcName: '天天基金' };
-  await respond(fund, { symbol: 'fund:012061', items: [notice, notice] });
+  await respond(fund, { symbol: 'fund:012061', items: [notice, notice, { ...notice, kind: 'report', title: '重复报道' }] });
   assert.equal(document.getElementById('assetNews').text.match(/基金正式公告/g)?.length, 1);
+  assert.doesNotMatch(document.getElementById('assetNews').text, /重复报道/);
   assert.match(document.getElementById('assetDiagnostics').text, /无法计算延迟/);
   assert.doesNotMatch(document.getElementById('assetUpcoming').text, /A 股休市/);
 });

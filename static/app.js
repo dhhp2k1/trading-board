@@ -1453,7 +1453,7 @@ function renderDetail() {
     `<div><dt>${quoteText(label)}</dt><dd class="${tone}"${title ? ` title="${quoteText(title)}"` : ""}>${quoteText(value)}</dd></div>`).join("");
   const change = q.change == null ? "" : `${q.change > 0 ? "+" : ""}${fmt(q.change)}`;
   const quote = $("#detailQuote");
-  quote.innerHTML = `<h2 class="quote-name">${quoteText(q.name || displayCode(s))}</h2>
+  quote.innerHTML = `<h2 id="quoteTitle" class="quote-name">${quoteText(q.name || displayCode(s))}</h2>
     <div class="quote-headline"><strong class="quote-price">${fmt(q.price)}</strong>
       ${change || q.pct != null ? `<span class="quote-change ${cls(q.pct ?? q.change)}"><span>${change}</span><span>${pctStr(q.pct)}</span></span>` : ""}</div>
     <div class="quote-meta"><span>${quoteText(meta)}</span>${q.time ? `<time title="${daily ? "日K日期" : "行情时间"}">${quoteText(q.time)}</time>` : ""}</div>
@@ -1698,8 +1698,12 @@ function symbolItems(s) {
       { label: "复制行情摘要", action: () => copyText(`${q.name || ""} ${displayCode(s)} 最新 ${fmt(q.price)} ${pctStr(q.pct)} 开 ${fmt(q.open)} 高 ${fmt(q.high)} 低 ${fmt(q.low)} 昨收 ${fmt(q.prevClose)} ${q.time || ""}` +
         (q.ext ? ` ${q.ext.label} ${fmt(q.ext.price)} ${pctStr(q.ext.pct)}` : "")) },
     ] },
-    { label: "查看个股资讯", action: () => { select(s); const t = document.querySelector('#news [data-tab="stock"], #news .tab-stock, #news button[data-mode="stock"]');
-      if (t) t.click(); else toast("已切换标的，资讯面板「个股」页查看"); } },
+    { label: "查看标的报道", action: () => { select(s); const t = document.querySelector('#news [data-tab="stock"], #news .tab-stock, #news button[data-mode="stock"]');
+      if (t) {
+        const context = $("#contextOpen");
+        if (context?.getClientRects().length) context.click();
+        t.click();
+      } else toast("已切换标的，可在资讯面板查看报道"); } },
   ];
   return items;
 }

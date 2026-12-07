@@ -20,7 +20,6 @@
   const fundNav = typeof createFundNavView === "function" ? createFundNavView(byId) : null;
   const chartWeight = byId("terminalChartWeight");
   const details = byId("terminalDetails");
-  const title = byId("terminalDetailTitle");
   const detailBody = byId("terminalDetailBody");
   const currency = new Intl.NumberFormat("zh-CN", { style: "currency", currency: "CNY" });
   const number = new Intl.NumberFormat("zh-CN", { maximumFractionDigits: 6 });
@@ -203,7 +202,6 @@
         ? [basis + "口径", position.valuationDate].filter(Boolean).join(" · ") : "暂无可用估值");
       return;
     }
-    message(title, position.name || position.code);
     const confirmed = "确认收盘价";
     const intraday = "实时行情";
     let valuation = summary.basis === "intraday" ? intraday : confirmed;
@@ -215,15 +213,14 @@
       comparison += "（" + position.period + "）";
     }
     metrics(detailBody, [
-      ["代码", position.code],
-      ["账户", position.account || "—"],
-      ["估值", [valuation, position.valuationDate].filter(Boolean).join(" · ")],
-      ["计入", coverage + " · " + comparison],
-      ["份额", amount(position.shares)],
+      ...(position.account ? [["账户", position.account]] : []),
       ["市值", money(position.value)],
       [weightLabel(), weight(position.weight)],
       ["本期盈亏", pnl(position.dailyPnl)],
       ["持仓浮盈", pnl(position.pnl)],
+      ["份额", amount(position.shares)],
+      ["估值", [valuation, position.valuationDate].filter(Boolean).join(" · ")],
+      ["计入", coverage + " · " + comparison],
     ]);
   }
 
@@ -232,8 +229,6 @@
       : positions.find((item) => item.id === selectedHoldingId);
     const otc = position?.channel === "场外";
     window.dispatchEvent(new CustomEvent("board:fund-context", { detail: otc ? position : null }));
-    window.dispatchEvent(new CustomEvent("board:listed-context", { detail: position && !otc
-      ? { symbol: listedSymbol(position), name: position.name } : null }));
     nav.hidden = !otc;
     document.body.classList.toggle("terminal-otc", otc);
     details.hidden = !position || otc;

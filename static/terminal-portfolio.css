@@ -37,7 +37,6 @@ body.terminal-otc:not(.mini) #right { display: none; }
 .terminal-workspace { flex: 1; display: flex; min-height: 0; }
 #terminalCockpit { flex: 1; min-width: 0; border: 0; background: var(--panel); }
 #terminalNav { grid-column: 2 / -1; grid-row: 1; overflow: auto; container: fund / inline-size; }
-#terminalDetailTitle { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .terminal-chart-weight { flex: none; font-variant-numeric: tabular-nums; }
 #terminalDetailBody { padding: .55rem .65rem; }
 .terminal-metrics { margin: .4rem 0 0; font-variant-numeric: tabular-nums; }

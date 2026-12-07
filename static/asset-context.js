@@ -3,31 +3,29 @@
   const board = window.board;
   if (!root || !board) return;
 
-  root.innerHTML = `<div class="ph panel-heading"><strong id="assetContextTitle"></strong></div>
-    <div id="assetObservation" class="asset-observation"></div>
+  root.innerHTML = `<summary id="assetContextSummary">公告与日程</summary>
     <div id="assetNews"></div>
     <div id="assetUpcoming"></div>
     <details class="asset-diagnostics"><summary>来源与接收延迟</summary><div id="assetDiagnostics"></div></details>`;
-  const title = document.getElementById("assetContextTitle");
-  const observation = document.getElementById("assetObservation");
+  const summary = document.getElementById("assetContextSummary");
   const news = document.getElementById("assetNews");
   const upcoming = document.getElementById("assetUpcoming");
   const diagnostics = document.getElementById("assetDiagnostics");
   const dialog = document.getElementById("contextDialog");
   const open = document.getElementById("contextOpen");
   const rail = root.parentElement;
-  if (rail && typeof dialog.showModal === "function") {
+  const layout = rail?.parentElement;
+  if (layout && typeof dialog.showModal === "function") {
     open.hidden = false;
     open.addEventListener("click", () => {
-      dialog.append(root);
+      dialog.append(rail);
       dialog.showModal();
     });
-    dialog.addEventListener("close", () => rail.prepend(root));
+    dialog.addEventListener("close", () => layout.append(rail));
   }
   const marketDate = new Intl.DateTimeFormat("en-CA", { dateStyle: "short", timeZone: "Asia/Shanghai" });
   const timeFormat = new Intl.DateTimeFormat("zh-CN", { dateStyle: "short", timeStyle: "short", timeZone: "Asia/Shanghai" });
-  const nyDate = new Intl.DateTimeFormat("en-CA", { dateStyle: "short", timeZone: "America/New_York" });
-  let current, fund, listed, request, calendarCache, calendarRequest;
+  let current, fund, request, calendarCache, calendarRequest;
 
   function element(tag, value, className) {
     const node = document.createElement(tag);
@@ -38,10 +36,6 @@
 
   function absoluteTime(seconds) {
     return Number.isFinite(seconds) && seconds > 0 ? timeFormat.format(seconds * 1000) : "";
-  }
-
-  function formatTime(value) {
-    return typeof value === "string" ? value : absoluteTime(value);
   }
 
   function urlFor(value) {
@@ -76,81 +70,8 @@
     return block;
   }
 
-  function renderObservation() {
-    const quote = current.quote;
-    const market = [];
-    let meta = "";
-    let change;
-    if (current.fund) {
-      if (Number.isFinite(current.fund.nav) && current.fund.navDate) {
-        market.push(`单位净值 ${current.fund.nav.toFixed(4)}`);
-        meta = [current.fund.navDate, current.fund.navSource].filter(Boolean).join(" · ");
-        const previous = (current.fund.navHistory || []).filter(([date, value]) => date < current.fund.navDate
-          && Number.isFinite(value) && value > 0).sort(([a], [b]) => b.localeCompare(a))[0];
-        if (previous) {
-          const delta = (current.fund.nav / previous[1] - 1) * 100;
-          change = itemRow(`两次确认净值 ${signed(delta)}%`, `${previous[0]} 至 ${meta}`);
-        }
-      }
-    } else if (Number.isFinite(quote?.price)) {
-      const price = new Intl.NumberFormat("zh-CN", { maximumFractionDigits: 4 }).format(quote.price);
-      market.push(`最新价 ${price}`);
-      if (Number.isFinite(quote.pct)) market.push(`较昨收 ${quote.pct >= 0 ? "+" : ""}${quote.pct.toFixed(2)}%`);
-      if (Number.isFinite(quote.premium)) market.push(`溢价率 ${quote.premium.toFixed(2)}%`);
-      meta = [formatTime(quote.timestamp || quote.time), quote.source, quote.currency].filter(Boolean).join(" · ");
-      const movement = intradayChange(quote);
-      if (movement) change = itemRow(movement.label, movement.meta);
-    }
-    const rows = market.length ? [itemRow(market.join(" · "), meta)] : [];
-    if (change) rows.unshift(change);
-    observation.replaceChildren(section("市场观察", rows, "暂无行情观察"));
-  }
-
-  function signed(value) {
-    return `${value > 0 ? "+" : ""}${value.toFixed(2)}`;
-  }
-
-  function intradayChange(quote) {
-    const stamp = quote.timestamp;
-    const quoteAge = Date.now() / 1000 - stamp;
-    if (!quote.source || !Number.isFinite(stamp) || quoteAge < 0 || quoteAge > 1200 || quote.price <= 0) {
-      current.snapshot = null;
-      current.movement = null;
-      return null;
-    }
-    const session = quote.sparkDay || (/^(NASDAQ|NYSE|AMEX|NYSEARCA|CBOE|BATS)/i.test(quote.exchange || "")
-      ? nyDate.format(stamp * 1000) : "");
-    if (!session) return null;
-    const prior = current.snapshot;
-    if (prior && prior.session === session && prior.source === quote.source && stamp < prior.stamp) return current.movement;
-    const sameSession = prior && prior.session === session && prior.source === quote.source && stamp - prior.stamp <= 900;
-    if (!sameSession) current.movement = null;
-    if (sameSession && stamp > prior.stamp) {
-      const priceMove = (quote.price / prior.price - 1) * 100;
-      const premiumMove = Number.isFinite(quote.premium) && Number.isFinite(prior.premium) && quote.iopvSource === prior.iopvSource
-        && Boolean(quote.iopv) === Boolean(prior.iopv) ? quote.premium - prior.premium : 0;
-      const label = Math.abs(premiumMove) >= .01 ? `溢价率变动 ${signed(premiumMove)} 个百分点`
-        : Math.abs(priceMove) >= .01 ? `区间价格变动 ${signed(priceMove)}%` : "";
-      if (label) current.movement = { label, meta: `${absoluteTime(prior.stamp)} 至 ${absoluteTime(stamp)} · ${quote.source}`, stamp };
-    }
-    if (current.movement && stamp - current.movement.stamp > 900) current.movement = null;
-    current.snapshot = { session, source: quote.source, stamp, price: quote.price, premium: quote.premium,
-      iopvSource: quote.iopvSource, iopv: quote.iopv };
-    return current.movement;
-  }
-
   function comparable(value) {
     return String(value || "").normalize("NFKC").toLowerCase().replace(/[^\p{L}\p{N}]/gu, "");
-  }
-
-  function relevant(item) {
-    if (item.kind === "notice" || item.src === "yahoo") return true;
-    const code = current.symbol.replace(/^(?:[a-z]{2}:?|fund:)/i, "");
-    if (item.symbols?.some((symbol) => comparable(symbol) === comparable(current.symbol))) return true;
-    const text = `${item.title || ""} ${item.text || ""}`;
-    if (/^\d{4,6}$/.test(code) && new RegExp(`(^|\\D)${code}(?!\\d)`).test(text)) return true;
-    const name = comparable(current.name);
-    return /\p{Script=Han}/u.test(name) && name.length >= 2 && comparable(text).includes(name);
   }
 
   function itemDate(item) {
@@ -168,22 +89,18 @@
   }
 
   function renderNews() {
-    const items = (current.news?.items || []).filter((item) => itemDate(item) && relevant(item));
+    const items = (current.news?.items || []).filter((item) => item.kind === "notice" && itemDate(item));
     items.sort((a, b) => itemDate(b).localeCompare(itemDate(a)) || (b.time || 0) - (a.time || 0));
-    const deduped = unique(items, (item) => `${item.kind || "report"}|${itemDate(item)}|${comparable(item.title || item.text)}`);
-    const rows = (type, max) => deduped.filter((item) => (item.kind === "notice") === type).slice(0, max)
-      .map((item) => {
-        const src = [...new Set([item.srcName, ...(item.also || [])])].filter(Boolean).join(" / ");
-        return itemRow(item.title || item.text, [absoluteTime(item.time) || itemDate(item), src].filter(Boolean).join(" · "), item.url);
-      });
+    const deduped = unique(items, (item) => `${itemDate(item)}|${comparable(item.title || item.text)}`);
+    const rows = deduped.slice(0, 4).map((item) => {
+      const src = [...new Set([item.srcName, ...(item.also || [])])].filter(Boolean).join(" / ");
+      return itemRow(item.title || item.text, [absoluteTime(item.time) || itemDate(item), src].filter(Boolean).join(" · "), item.url);
+    });
     const pending = current.loadingNews ? "载入中" : current.newsError ? "来源暂不可用" : "";
     const sources = current.news?.sources || [];
-    const notices = sources.filter((source) => source.id === "证券公告" || source.id === "基金公告");
-    const reports = sources.filter((source) => !notices.includes(source));
-    const empty = (kind, entries) => pending || (!entries.length ? `暂无${kind}来源` : entries.every((source) => !source.ok)
-      ? `无法读取${kind}` : `暂无相关${kind}`);
-    news.replaceChildren(section("公告", rows(true, 4), empty("公告", notices)));
-    if (!current.fund) news.append(section("报道", rows(false, 3), empty("报道", reports)));
+    const empty = pending || (!sources.length ? "暂无公告来源" : sources.every((source) => !source.ok)
+      ? "无法读取公告" : "暂无相关公告");
+    news.replaceChildren(section("公告", rows, empty));
     current.visibleNews = deduped;
     current.newsDuplicates = items.length - deduped.length;
   }
@@ -197,6 +114,10 @@
   }
 
   function renderCalendar() {
+    if (current.fund) {
+      upcoming.replaceChildren();
+      return;
+    }
     const now = Date.now();
     const today = marketDate.format(now);
     const events = (current.calendar?.events || []).filter((event) => relevantEvent(event)
@@ -204,8 +125,7 @@
     const rows = unique(events, (event) => `${event.date}|${event.sym || event.region}|${comparable(event.title)}`).slice(0, 4)
       .map((event) => itemRow(event.title, [absoluteTime(event.ts) || event.date, event.src, event.sym ? "" : "市场"]
         .filter(Boolean).join(" · "), event.url));
-    const empty = current.fund ? "暂无该基金的日程来源"
-      : current.loadingCalendar ? "载入中" : current.calendarError ? "日历暂不可用" : "未来 21 天暂无相关日程";
+    const empty = current.loadingCalendar ? "载入中" : current.calendarError ? "日历暂不可用" : "未来 21 天暂无相关日程";
     upcoming.replaceChildren(section("待发生", rows, empty));
   }
 
@@ -215,8 +135,7 @@
       const stats = (current.news.sources || []).map((source) => `${source.name || source.id} ${source.ok ? `${source.count} 条` : "读取失败"}`);
       if (stats.length) reports.push(stats.join(" · "));
       const duplicates = (current.news.duplicates || 0) + (current.newsDuplicates || 0);
-      const visible = (current.visibleNews || []).filter((item) => item.kind === "notice").length;
-      const shown = Math.min(visible, 4) + (current.fund ? 0 : Math.min((current.visibleNews || []).length - visible, 3));
+      const shown = Math.min(current.visibleNews.length, 4);
       reports.push([`显示 ${shown} 条`, `合并重复 ${duplicates} 条`, absoluteTime(current.news.ts)].filter(Boolean).join(" · "));
       const timed = (current.visibleNews || []).filter((item) => item.time > 0 && item.received >= item.time);
       if (timed.length) {
@@ -226,7 +145,7 @@
       }
       if ((current.visibleNews || []).some((item) => !item.time)) reports.push("仅有发布日期的记录无法计算延迟");
     }
-    if (current.newsError) reports.push("公告与报道请求失败");
+    if (current.newsError) reports.push("公告请求失败");
     if (current.calendarError) reports.push("日历请求失败");
     if (current.calendar) {
       const unavailable = Object.entries(current.calendar.sources || {}).filter(([, source]) => !source.ok).map(([name]) => name);
@@ -257,7 +176,7 @@
     request?.abort();
     request = new AbortController();
     const { signal } = request;
-    const params = new URLSearchParams({ s: selection.symbol, n: selection.name, context: "1", tr: "0", limit: "60" });
+    const params = new URLSearchParams({ s: selection.symbol, context: "notices", tr: "0", limit: "60" });
     if (selection.etf) params.set("etf", "1");
     selection.loadingNews = true;
     selection.newsError = false;
@@ -307,19 +226,16 @@
       return;
     }
     const quote = fund ? null : board.quote(symbol);
-    const name = fund?.name || quote?.name || (listed?.symbol === symbol && listed.name) || (fund ? fund.code : board.displayCode(symbol));
-    const etf = /^(sh|sz)\d{6}$/.test(symbol) && (quote?.fundType === "ETF" || /ETF/i.test(name) || /^(sh5[168]|sz15)/.test(symbol));
-    if (current?.symbol === symbol && current.name === name && current.etf === etf) {
+    const etf = /^(sh|sz)\d{6}$/.test(symbol) && (quote?.fundType === "ETF" || /ETF/i.test(quote?.name || "") || /^(sh5[168]|sz15)/.test(symbol));
+    if (current?.symbol === symbol && current.etf === etf) {
       current.quote = quote;
       current.fund = fund;
-      renderObservation();
       renderCalendar();
       return;
     }
-    current = { symbol, name, quote, fund, etf };
-    title.textContent = name;
+    current = { symbol, quote, fund, etf };
+    summary.textContent = fund ? "公告" : "公告与日程";
     root.hidden = false;
-    renderObservation();
     renderCalendar();
     renderDiagnostics();
     loadNews(current);
@@ -331,7 +247,6 @@
     if (!fund && event.detail.symbol === board.selected) syncSelection(event.detail.symbol);
   });
   window.addEventListener("board:fund-context", (event) => { fund = event.detail; syncSelection(); });
-  window.addEventListener("board:listed-context", (event) => { listed = event.detail; if (!fund) syncSelection(); });
   setInterval(() => {
     if (!current || document.hidden || root.getClientRects().length === 0) return;
     loadNews(current);

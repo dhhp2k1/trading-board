@@ -1,6 +1,6 @@
-#assetContext { flex: none; color: var(--white); }
+#assetContext { flex: none; color: var(--white); border-block: 1px solid var(--line); }
 #assetContext[hidden] { display: none; }
-#assetContextTitle { overflow: hidden; text-overflow: ellipsis; }
+#assetContext > summary { padding: .45rem .65rem; color: var(--text); font-weight: 600; }
 #assetContext section { padding: .45rem .65rem; border-bottom: 1px solid var(--line); }
 #assetContext h3 { margin: 0 0 .3rem; color: var(--text); font: 600 .91rem/1.35 var(--mono); }
 #assetContext ul { list-style: none; margin: 0; padding: 0; }
@@ -15,6 +15,9 @@
 #contextDialog { width: min(30rem, 90vw); max-height: 78vh; overflow: auto; padding: .65rem; color: var(--text); background: var(--panel); border: 1px solid var(--line); }
 #contextDialog::backdrop { background: rgb(0 0 0 / 45%); }
 #contextDialog form { text-align: right; }
+#contextDialog[open] #right { display: flex; overflow: visible; }
+#contextDialog #news:not(.wide) { flex: 0 0 clamp(240px, 45vh, 420px); }
+body.terminal-otc #right #detail { display: none; }
 @container board (max-width: max(1100px, 84.6rem)) {
   body:not(.terminal-overview):not(.mini) #contextOpen:not([hidden]) { display: inline-block; }
 }
@@ -22,6 +25,4 @@
 @container board (width > max(1100px, 84.6rem)) {
   body.terminal-otc:not(.mini) #right { display: flex; grid-column: 3; grid-row: 1; }
   body.terminal-otc:not(.mini) #terminalNav { grid-column: 2; }
-  body.terminal-otc:not(.mini) #detail,
-  body.terminal-otc:not(.mini) #detailHeading { display: none; }
 }

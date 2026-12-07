@@ -381,20 +381,22 @@ def fetch_notices(symbol, fund=False):
     return out
 
 
-def contextual_news(code, name, etf=False):
+def contextual_news(code, name, etf=False, *, notices_only=False):
     fund = bool(re.fullmatch(r"fund:[0-9]{6}", code))
     listed = bool(re.fullmatch(r"(?:sh|sz|bj)[0-9]{6}", code))
     if fund:
         return _run({"基金公告": lambda: _cached(("notice", code, True), 180, lambda: fetch_notices(code, True))})
-    return stock_news(code, name, notices=listed, fund_notices=listed and etf)
+    return stock_news(code, name, notices=listed, fund_notices=listed and etf, reports=not notices_only)
 
 
-def stock_news(code, name, *, notices=False, fund_notices=False):
+def stock_news(code, name, *, notices=False, fund_notices=False, reports=True):
     jobs = {}
     if notices:
         jobs["证券公告"] = lambda: _cached(("notice", code, False), 180, lambda: fetch_notices(code))
     if fund_notices:
         jobs["基金公告"] = lambda: _cached(("notice", code, True), 180, lambda: fetch_notices(code, True))
+    if not reports:
+        return _run(jobs)
     is_cn = code[:2] in ("sh", "sz", "bj", "hk")
     if is_cn and (name or code):
         kw = name or code[2:]
@@ -691,8 +693,9 @@ def handle(qs):
     code = q("s").strip()
     if code:
         name = q("n").strip()
-        if q("context") == "1":
-            items, status = contextual_news(code, name, etf=q("etf") == "1")
+        context = q("context")
+        if context in ("1", "notices"):
+            items, status = contextual_news(code, name, etf=q("etf") == "1", notices_only=context == "notices")
         else:
             items, status = stock_news(code, name)
         items = items[:limit]
