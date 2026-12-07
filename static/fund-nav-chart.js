@@ -1,6 +1,8 @@
 function createFundNavView(byId) {
   const host = byId("terminalNavChart");
   const name = byId("terminalNavTitle");
+  const quoteName = byId("detailFundName");
+  const quote = byId("detailFundQuote");
   const codeLabel = byId("terminalNavCode");
   const link = byId("terminalNavExternal");
   const managerLink = byId("terminalNavManager");
@@ -9,6 +11,9 @@ function createFundNavView(byId) {
   const dateLabel = byId("terminalNavDate");
   const changeLabel = byId("terminalNavChange");
   const changeValue = byId("terminalNavChangeValue");
+  const previousNav = byId("detailFundPrevious");
+  const previousValue = byId("detailFundPreviousValue");
+  const previousDate = byId("detailFundPreviousDate");
   const periodButtons = [...byId("terminalNavPeriods").querySelectorAll("button")];
   const coverage = byId("terminalNavCoverage");
   const scrubber = byId("fundNavScrubber");
@@ -65,11 +70,7 @@ function createFundNavView(byId) {
     const byDate = new Map();
     for (const point of Array.isArray(points) ? points : []) {
       if (!Array.isArray(point)) continue;
-      // This manager URL is verified for 000369. Holding names may be user-defined.
-    managerLink.hidden = code !== "000369";
-    if (!managerLink.hidden) managerLink.href = "https://www.gffunds.com.cn/funds/?fundcode=" + code;
-    else managerLink.removeAttribute("href");
-    const [date, nav] = point;
+      const [date, nav] = point;
       if (typeof date !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(date)
         || !Number.isFinite(nav) || nav <= 0) continue;
       const timestamp = chartTimestamp(date);
@@ -81,23 +82,30 @@ function createFundNavView(byId) {
   }
 
   function paintQuote(points) {
-    name.textContent = position.name || position.code;
-    codeLabel.textContent = position.name ? position.code : "";
+    name.textContent = quoteName.textContent = position.name || position.code;
+    codeLabel.textContent = position.code;
     link.hidden = !code;
     if (code) link.href = "https://fund.eastmoney.com/" + code + ".html";
     else link.removeAttribute("href");
+    // The manager URL is verified for this fund code. Holding names may be user-defined.
+    managerLink.hidden = code !== "000369";
+    if (!managerLink.hidden) managerLink.href = "https://www.gffunds.com.cn/funds/?fundcode=" + code;
+    else managerLink.removeAttribute("href");
     const [date, nav] = points.at(-1) || [];
     valueLabel.textContent = nav === undefined ? "—" : nav.toFixed(4);
     dateLabel.textContent = date || "";
     dateLabel.dateTime = date || "";
+    quote.title = date && date === position.navDate && position.navSource ? "净值来源：" + position.navSource : "";
     const previous = points.at(-2);
-    changeLabel.hidden = !previous;
+    changeLabel.hidden = previousNav.hidden = !previous;
     if (!previous) return;
+    previousDate.textContent = previous[0];
+    previousValue.textContent = previous[1].toFixed(4);
     const change = (nav / previous[1] - 1) * 100;
     changeValue.textContent = (change > 0 ? "+" : "") + change.toFixed(2) + "%";
     changeValue.classList.toggle("up", change > 0);
     changeValue.classList.toggle("down", change < 0);
-    changeLabel.title = previous[0] + " · " + previous[1].toFixed(4);
+    changeLabel.title = "较上期确认净值 · " + previous[0];
   }
 
   function fit() {

@@ -17,7 +17,9 @@
 #contextDialog form { text-align: right; }
 #contextDialog[open] #right { display: flex; overflow: visible; }
 #contextDialog #news:not(.wide) { flex: 0 0 clamp(240px, 45vh, 420px); }
-body.terminal-otc #right #detail { display: none; }
+#detailFundQuote, body.terminal-otc #detailQuote, body.terminal-otc #detailHistory,
+#terminalNavChange[hidden], #detailFundPrevious[hidden] { display: none; }
+body.terminal-otc #detailFundQuote { display: block; }
 @container board (max-width: max(1100px, 84.6rem)) {
   body:not(.terminal-overview):not(.mini) #contextOpen:not([hidden]) { display: inline-block; }
 }

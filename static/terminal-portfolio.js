@@ -187,23 +187,8 @@
   }
 
   function renderHoldingDetails(position, otc) {
-    if (otc) {
-      message(byId("fundPositionAccount"), position.account || "");
-      metrics(byId("fundPositionMetrics"), [
-        ["持仓市值", money(position.value)],
-        ["持仓浮盈", pnl(position.pnl)],
-        [weightLabel(), weight(position.weight)],
-        ["持有份额", amount(position.shares)],
-        ...(position.comparable && position.period && Number.isFinite(position.dailyPnl)
-          ? [[position.period + "期内盈亏", pnl(position.dailyPnl)]] : []),
-      ]);
-      const basis = summary.basis === "confirmed" || position.fallback ? "确认净值" : "盘中估算";
-      message(byId("fundPositionBasis"), position.covered
-        ? [basis + "口径", position.valuationDate].filter(Boolean).join(" · ") : "暂无可用估值");
-      return;
-    }
-    const confirmed = "确认收盘价";
-    const intraday = "实时行情";
+    const confirmed = otc ? "确认净值" : "确认收盘价";
+    const intraday = otc ? "盘中估算" : "实时行情";
     let valuation = summary.basis === "intraday" ? intraday : confirmed;
     if (position.fallback) valuation = "回退至" + confirmed;
     if (position.covered === false) valuation = "暂无可用估值";
@@ -231,13 +216,19 @@
     window.dispatchEvent(new CustomEvent("board:fund-context", { detail: otc ? position : null }));
     nav.hidden = !otc;
     document.body.classList.toggle("terminal-otc", otc);
-    details.hidden = !position || otc;
+    details.hidden = !position;
     chartWeight.hidden = !position || otc || !Number.isFinite(position.weight);
     if (!chartWeight.hidden) message(chartWeight, weightLabel() + " " + weight(position.weight));
     if (fundNav) fundNav.show(otc ? position : null);
     else if (otc) {
       message(byId("terminalNavTitle"), position.name || position.code);
-      message(byId("terminalNavCode"), position.name ? position.code : "");
+      message(byId("detailFundName"), position.name || position.code);
+      message(byId("terminalNavCode"), position.code);
+      const confirmed = Number.isFinite(position.nav) && position.nav > 0 && position.navDate;
+      message(byId("terminalNavValue"), confirmed ? position.nav.toFixed(4) : "—");
+      const date = byId("terminalNavDate");
+      message(date, confirmed ? position.navDate : "");
+      date.dateTime = confirmed ? position.navDate : "";
       const external = byId("terminalNavExternal");
       external.hidden = !/^[0-9]{6}$/.test(position.code);
       if (!external.hidden) external.href = "https://fund.eastmoney.com/" + position.code + ".html";

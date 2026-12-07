@@ -76,8 +76,11 @@ test('NAV renders cached data, preserves a panned chart and ignores the previous
   const holding = { code: '018147', name: 'Fund A', navHistory: initial };
   view.show(holding);
   assert.equal(byId('terminalNavExternal').href, 'https://fund.eastmoney.com/018147.html');
+  assert.equal(byId('detailFundName').textContent, 'Fund A');
   assert.equal(byId('terminalNavValue').textContent, '1.0200');
   assert.equal(byId('terminalNavChangeValue').textContent, '+2.00%');
+  assert.equal(byId('detailFundPreviousValue').textContent, '1.0000');
+  assert.equal(byId('detailFundPreviousDate').textContent, '2026-11-26');
   assert.equal(buttons[1].hidden, true);
   assert.match(requests[0].url, /018147$/);
   const firstEvents = events.length;
@@ -94,6 +97,7 @@ test('NAV renders cached data, preserves a panned chart and ignores the previous
   assert.equal(byId('terminalNavCoverage').textContent, '2026-11-26 ~ 2026-12-01');
   view.show({ code: '123456', name: 'Fund B', nav: 2, navDate: '2026-12-01' });
   assert.equal(byId('terminalNavChange').hidden, true);
+  assert.equal(byId('detailFundPrevious').hidden, true);
   assert.equal(byId('terminalNavChart').hidden, true);
   view.show({ code: '234567', name: 'Fund C', nav: 3, navDate: '2026-11-30' });
   assert.equal(requests[1].signal.aborted, true);

@@ -397,6 +397,15 @@ def stock_news(code, name, *, notices=False, fund_notices=False, reports=True):
         jobs["基金公告"] = lambda: _cached(("notice", code, True), 180, lambda: fetch_notices(code, True))
     if not reports:
         return _run(jobs)
+    fund_code = re.fullmatch(r"fund:([0-9]{6})", code)
+    if fund_code:
+        keyword = fund_code.group(1)
+        pattern = re.compile(r"(?<!\d)" + keyword + r"(?!\d)")
+        def fund_reports():
+            items = _cached(("em", keyword), 120, lambda: fetch_eastmoney(keyword))
+            return [item for item in items if pattern.search(f"{item['title']} {item['text']}")
+                    or (len(name) >= 4 and (name in item["title"] or name in item["text"]))]
+        return _run({"东方财富": fund_reports})
     is_cn = code[:2] in ("sh", "sz", "bj", "hk")
     if is_cn and (name or code):
         kw = name or code[2:]

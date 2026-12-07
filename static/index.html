@@ -8,8 +8,8 @@
 <link rel="stylesheet" href="style.css?v=0.8.42">
 <link rel="stylesheet" href="news.css?v=0.8.42">
 <link rel="stylesheet" href="ecocal.css?v=0.8.18">
-<link rel="stylesheet" href="terminal-portfolio.css?v=0.8.42">
-<link rel="stylesheet" href="asset-context.css?v=0.8.42">
+<link rel="stylesheet" href="terminal-portfolio.css?v=0.8.43">
+<link rel="stylesheet" href="asset-context.css?v=0.8.43">
 </head>
 <body>
 <div id="topbar">
@@ -137,27 +137,13 @@
     <div class="fund-layout">
       <header class="fund-nav-header">
         <div class="fund-identity-line">
-          <span>场外基金 <span id="terminalNavCode"></span></span>
+          <h2 id="terminalNavTitle" tabindex="-1"></h2>
           <div class="fund-links">
-            <a class="fund-position-jump" href="#fundPositionTitle">我的持仓 ↓</a>
             <a id="terminalNavExternal" target="_blank" rel="noopener noreferrer" hidden>天天基金 ↗</a>
             <a id="terminalNavManager" target="_blank" rel="noopener noreferrer" hidden>广发官网 ↗</a>
           </div>
         </div>
-        <h2 id="terminalNavTitle" tabindex="-1"></h2>
-        <div class="fund-quote-caption">最新确认单位净值 <time id="terminalNavDate"></time></div>
-        <div class="fund-quote-line">
-          <strong id="terminalNavValue">—</strong>
-          <span id="terminalNavChange" hidden><strong id="terminalNavChangeValue"></strong> 较上期</span>
-        </div>
       </header>
-      <section class="fund-position" aria-labelledby="fundPositionTitle">
-        <div class="fund-section-title">
-          <h3 id="fundPositionTitle" tabindex="-1">我的持仓</h3><span id="fundPositionAccount"></span>
-        </div>
-        <div id="fundPositionMetrics"></div>
-        <p id="fundPositionBasis"></p>
-      </section>
       <section class="fund-trend" aria-labelledby="fundTrendTitle">
         <div class="fund-nav-toolbar">
           <h3 id="fundTrendTitle">单位净值走势</h3>
@@ -191,9 +177,24 @@
   </section>
 
   <aside id="right" class="panel">
-    <section id="detail" aria-labelledby="quoteTitle">
+    <section id="detail" aria-label="行情">
       <div id="detailQuote"></div>
       <div id="detailHistory"></div>
+      <div id="detailFundQuote">
+        <h2 id="detailFundName" class="quote-name"></h2>
+        <div class="quote-headline">
+          <strong id="terminalNavValue" class="quote-price">—</strong>
+          <span id="terminalNavChange" class="quote-change" hidden><span id="terminalNavChangeValue"></span></span>
+        </div>
+        <div class="quote-meta">
+          <span><span id="terminalNavCode"></span> · 确认单位净值</span>
+          <time id="terminalNavDate" title="净值日期"></time>
+        </div>
+        <dl class="quote-grid" id="detailFundPrevious" hidden>
+          <div><dt>上期单位净值</dt><dd id="detailFundPreviousValue"></dd></div>
+          <div><dt>上期净值日期</dt><dd id="detailFundPreviousDate"></dd></div>
+        </dl>
+      </div>
     </section>
     <section id="terminalDetails" hidden aria-labelledby="terminalDetailTitle">
       <div class="ph panel-heading"><strong id="terminalDetailTitle">持仓</strong></div>
@@ -335,13 +336,13 @@
 <script src="etf-peers.js?v=0.8.19" onerror="void 0"></script>
 <script src="intraday-context.js?v=klinechart" onerror="void 0"></script>
 <script src="chart-guide.js?v=0.8.20" onerror="void 0"></script>
-<script src="news.js?v=0.8.42" onerror="void 0"></script>
+<script src="news.js?v=0.8.43" onerror="void 0"></script>
 <script src="ecocal.js?v=0.8.18" onerror="void 0"></script>
 <dialog id="contextDialog" aria-label="标的详情">
   <form method="dialog"><button type="submit">关闭</button></form>
 </dialog>
 <script src="asset-context.js?v=0.8.42" onerror="void 0"></script>
-<script defer src="fund-nav-chart.js" onerror="void 0"></script>
-<script defer src="terminal-portfolio.js?v=0.8.42" onerror="void 0"></script>
+<script defer src="fund-nav-chart.js?v=0.8.43" onerror="void 0"></script>
+<script defer src="terminal-portfolio.js?v=0.8.43" onerror="void 0"></script>
 </body>
 </html>

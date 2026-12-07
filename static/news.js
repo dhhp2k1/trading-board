@@ -13,6 +13,7 @@
   const savePrefs = () => localStorage.setItem(LS, JSON.stringify(prefs));
 
   let flash = [], stock = [], stockSym = "", sources = [], available = [], trInfo = null;
+  let fund = null, stockRequest = 0;
   const opened = new Set(), bodyZh = new Map(), bodyBusy = new Set();
   const isEnglish = (t) => !!t && !/[\u4e00-\u9fff]/.test(t) && (t.match(/[A-Za-z]/g) || []).length >= 6;
   let seen = new Set(), firstLoad = true, stockLoading = false, unread = 0, lastOk = 0;
@@ -36,7 +37,6 @@
     <div class="nw-foot"></div>`;
   const $n = (s) => root.querySelector(s);
   const list = $n(".nw-list");
-  const stockTab = $n('[data-tab="stock"]');
 
   /* ---------- 工具 ---------- */
   const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -56,6 +56,7 @@
     return {};
   }
   function selected() {
+    if (fund) return { sym: `fund:${fund.code}`, name: fund.name || "" };
     const b = window.board;
     const s = (b && b.selected) || appState().selected || "";
     const q = (b && b.quote && b.quote(s)) || appQuotes()[s] || {};
@@ -135,7 +136,7 @@
       const bz = bodyZh.get(i.id);
       const trBtn = body && isEnglish(body) && !bz
         ? `<button class="nw-trb" data-act="trbody" ${bodyBusy.has(i.id) ? "disabled" : ""}>${bodyBusy.has(i.id) ? "翻译中…" : "翻译正文"}</button>` : "";
-      const time = i.time && window.board?.showEventOnChart
+      const time = i.time && !fund && window.board?.showEventOnChart
         ? `<button type="button" class="nw-t" data-act="chart" title="定位到 1 分钟图">${fmtTime(i.time)}</button>`
         : `<span class="nw-t">${fmtTime(i.time)}</span>`;
       return `<div class="${cls}" data-id="${esc(i.id)}">
@@ -217,11 +218,12 @@
     if (!sym) return;
     if (!force && sym === stockSym && stock.length) return;
     if (sym !== stockSym) { stock = []; stockSym = sym; }
+    const request = ++stockRequest;
     stockLoading = true;
     if (prefs.tab === "stock" && !stock.length) renderAll();
     try {
       const j = await getJSON(`/api/news?s=${encodeURIComponent(sym)}&n=${encodeURIComponent(name)}${prefs.tr ? "" : "&tr=0"}`);
-      if (sym !== stockSym) return;
+      if (request !== stockRequest || sym !== selected().sym) return;
       const headlines = new Set();
       stock = j.items.filter((item) => {
         const headline = (item.title || item.text || "").normalize("NFKC").replace(/\s+/g, " ").trim();
@@ -232,6 +234,7 @@
       });
       sources = j.sources || []; lastOk = Date.now(); trInfo = j.translate; quickRepoll();
     } catch (e) {
+      if (request !== stockRequest || sym !== selected().sym) return;
       sources = [{ id: "server", ok: false, error: String(e.message || e) }];
     }
     stockLoading = false;
@@ -298,24 +301,27 @@
   setInterval(() => { if (prefs.tab === "stock" && !document.hidden) loadStock(true); }, 120000);
   // 跟随左侧选中的标的（app.js 会发 board:select 事件；另有轮询兜底）
   let lastSel = "";
+  function syncSelection() {
+    const sym = selected().sym;
+    if (sym === lastSel) return;
+    lastSel = sym;
+    if (prefs.tab === "stock") loadStock(false);
+    else {
+      stockSym = "";
+      renderList();
+    }
+  }
   window.addEventListener("board:select", () => {
-    lastSel = selected().sym;
-    if (prefs.tab === "stock") { loadStock(false); renderBar(); } else stockSym = "";
+    fund = null;
+    syncSelection();
   });
   window.addEventListener("board:fund-context", (event) => {
-    if (!stockTab) return;
-    stockTab.hidden = Boolean(event.detail);
-    if (event.detail && prefs.tab === "stock") {
-      prefs.tab = "flash";
-      unread = 0;
-      renderAll();
-    }
+    fund = event.detail;
+    syncSelection();
   });
-  setInterval(() => {
-    const s = selected().sym;
-    if (s !== lastSel) { lastSel = s; if (prefs.tab === "stock") loadStock(false); else stockSym = ""; }
-  }, 1000);
+  setInterval(syncSelection, 1000);
 
+  lastSel = selected().sym;
   renderAll();
   loadFlash();
   if (prefs.tab === "stock") loadStock(true);
