@@ -118,6 +118,14 @@
     return position.groupKey || position.underlying || position.id;
   }
 
+  function shortGroupName(name) {
+    if (typeof name !== "string" || !name) return "";
+    if (name === "纳斯达克科技市值加权指数") return "纳指科技";
+    let label = name.startsWith("标准普尔") ? "标普" + name.slice(4) : name;
+    if (label.length > 6 && label.endsWith("指数")) label = label.slice(0, -2);
+    return label;
+  }
+
   function compareSortValues(first, second) {
     if (!Number.isFinite(first)) return Number.isFinite(second) ? 1 : 0;
     if (!Number.isFinite(second)) return -1;
@@ -349,19 +357,18 @@
         row.classList?.toggle?.("holding-otc", entry.allOtc);
         const [chevron, labelEl] = button.children;
         message(chevron, expanded ? "▾" : "▸");
-        message(labelEl, entry.groupName);
+        message(labelEl, shortGroupName(entry.groupName));
         button.setAttribute("aria-expanded", String(expanded));
         button.title = `${entry.groupName}（${entry.items.length} 项）`;
         message(codeEl, `${entry.items.length} 项`);
         badge.hidden = !entry.badgeText;
         if (entry.badgeText) message(badge, entry.badgeText);
         const leadSym = entry.leadListed ? safeListedSymbol(entry.leadListed) : null;
-        const nextSpark = !entry.allOtc && showSpark && leadSym && board?.sparkSvg ? board.sparkSvg(leadSym) : "";
-        if (sparkCell.dataset.sparkHtml !== nextSpark) {
-          sparkCell.dataset.sparkHtml = nextSpark;
-          sparkCell.innerHTML = nextSpark;
+        if (sparkCell.dataset.sparkHtml !== "") {
+          sparkCell.dataset.sparkHtml = "";
+          sparkCell.innerHTML = "";
         }
-        sparkCell.title = nextSpark ? "代表 ETF 日内走势" : "";
+        sparkCell.title = "";
         renderChangeCell(pctEl, subEl, {
           pct: entry.changePct,
           fallbackPct: entry.allOtc ? entry.confirmedChangePct : null,

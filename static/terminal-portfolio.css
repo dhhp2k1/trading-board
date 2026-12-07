@@ -56,8 +56,8 @@ body.wl-nospark #terminalHoldings :is(.holding-spark-head, .holding-spark) { dis
 #terminalHoldings tbody tr:hover, #terminalHoldings tbody tr:focus-within { background-color: var(--hl); }
 #terminalHoldings tbody tr[data-selected] { background-color: var(--sel); box-shadow: inset 2px 0 0 var(--head); }
 #terminalHoldings td { min-width: 0; padding: 0; }
-#terminalHoldings tbody tr.holding-otc .holding-identity { grid-column: 1 / -3; }
-#terminalHoldings tbody tr.holding-otc .holding-spark { display: none; }
+#terminalHoldings tbody tr:is(.holding-otc, .holding-group) .holding-identity { grid-column: 1 / -3; }
+#terminalHoldings tbody tr:is(.holding-otc, .holding-group) .holding-spark { display: none; }
 .holding-identity { display: flex; flex-direction: column; min-width: 0; }
 .holding-name {
   display: block; max-width: 100%; border: 0; padding: 0; background: transparent; color: var(--white);

@@ -262,6 +262,25 @@ test('holdings refresh updates cells without moving hovered or focused rows', ()
   groupRow.listeners.click();
   assert.equal(rows.rows.length, 2);
   assert.equal(groupRow['data-has-selected'], true);
+
+  // Mixed listed + OTC group: shortened name, no sparkline on group row, listed sparkline on expanded child
+  run(`
+    positions = [
+      { id: 'sp1', name: '标普500ETF博时', code: '513500', symbol: 'sh513500', channel: '场内', groupKey: '标准普尔500指数', groupName: '标准普尔500指数', weight: 9.76, changePct: -0.78, dailyPnl: -65.10 },
+      { id: 'sp2', name: '博时标普500ETF联接A', code: '050025', channel: '场外', qdii: true, groupKey: '标准普尔500指数', groupName: '标准普尔500指数', weight: 1.24, changePct: -0.80, dailyPnl: -8.20 },
+    ];
+    selectedHoldingId = 'sp1';
+    renderPositions(true);
+  `);
+  assert.equal(rows.rows.length, 1);
+  const spGroup = rows.rows[0];
+  assert.equal(spGroup.cells[0].firstElementChild.children[1].textContent, '标普500');
+  assert.equal(spGroup.cells[0].children[1].children[1].textContent, '场内+场外');
+  assert.equal(spGroup.cells[1].innerHTML, '');
+  spGroup.listeners.click();
+  assert.equal(rows.rows.length, 3);
+  assert.equal(rows.rows[1].cells[1].innerHTML, '<svg data-sym="sh513500"></svg>');
+  assert.equal(rows.rows[2].cells[1].innerHTML, '');
 });
 
 test('Ctrl+wheel scales the main chart at the pointer without changing board zoom', () => {
