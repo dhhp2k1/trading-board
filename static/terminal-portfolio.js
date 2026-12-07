@@ -12,6 +12,7 @@
   const status = byId("terminalHoldingStatus");
   const scroll = left.querySelector(".terminal-holdings-scroll");
   const channelFilter = byId("terminalHoldingChannel");
+  const mergeToggle = byId("terminalHoldingMerge");
   const metricToggle = byId("terminalHoldingMetric");
   const metricHeader = left.querySelector('[data-portfolio-sort="metric"]');
   const all = byId("terminalAllHoldings");
@@ -30,11 +31,18 @@
   let pointerInRows = false;
   let lastSettings = "";
   const privacyKey = "trading-board-terminal-privacy";
+  const mergeKey = "trading-board-terminal-merge";
   let privacy = null;
+  let mergeUnderlying = true;
+  const expandedGroups = new Set();
   try {
     const saved = localStorage.getItem(privacyKey);
     if (saved !== null) privacy = saved === "1";
   } catch {}
+  try {
+    if (localStorage.getItem(mergeKey) === "0") mergeUnderlying = false;
+  } catch {}
+  mergeToggle?.setAttribute?.("aria-pressed", String(mergeUnderlying));
 
   const money = (value) => Number.isFinite(value) ? currency.format(value) : "—";
   const pnl = (value) => value > 0 ? "+" + money(value) : money(value);
@@ -106,6 +114,199 @@
     return (value > 0 ? "+" : "") + value.toFixed(2) + "%";
   }
 
+  function positionGroupKey(position) {
+    return position.groupKey || position.underlying || position.id;
+  }
+
+  function compareSortValues(first, second) {
+    if (!Number.isFinite(first)) return Number.isFinite(second) ? 1 : 0;
+    if (!Number.isFinite(second)) return -1;
+    return (first - second) * sortOrder;
+  }
+
+  function aggregatePct(items, getter) {
+    const valid = [];
+    for (const item of items) {
+      const val = getter(item);
+      if (Number.isFinite(val)) valid.push([item, val]);
+    }
+    if (!valid.length) return null;
+    const weighted = valid.filter(([item]) => Number.isFinite(item.weight) && item.weight > 0);
+    if (weighted.length === valid.length) {
+      const totalW = weighted.reduce((sum, [item]) => sum + item.weight, 0);
+      return totalW > 0 ? weighted.reduce((sum, [item, val]) => sum + item.weight * val, 0) / totalW : null;
+    }
+    const vals = valid.map(([, val]) => val);
+    return Math.max(...vals) - Math.min(...vals) <= 0.01 ? vals[0] : null;
+  }
+
+  function aggregateDailyPnl(items) {
+    const comparable = items.filter((item) => Number.isFinite(item.dailyPnl));
+    if (!comparable.length) return null;
+    const periods = new Set(comparable.map((item) => (item.periodStartDate || "") + "/" + (item.periodEndDate || "")));
+    return periods.size <= 1 ? comparable.reduce((sum, item) => sum + item.dailyPnl, 0) : null;
+  }
+
+  function buildDisplayEntries(visible, field) {
+    if (!mergeUnderlying) {
+      return [...visible]
+        .sort((a, b) => compareSortValues(a[field], b[field]))
+        .map((position) => ({ kind: "leaf", key: position.id, position, child: false }));
+    }
+    const grouped = new Map();
+    for (const position of visible) {
+      const gKey = positionGroupKey(position);
+      if (!grouped.has(gKey)) grouped.set(gKey, []);
+      grouped.get(gKey).push(position);
+    }
+    const topLevel = [];
+    for (const [groupKey, items] of grouped) {
+      if (items.length === 1) {
+        const position = items[0];
+        topLevel.push({ kind: "leaf", key: position.id, position, sortVal: position[field], child: false });
+        continue;
+      }
+      const weights = items.map((item) => item.weight).filter(Number.isFinite);
+      const totalWeight = weights.length ? weights.reduce((sum, w) => sum + w, 0) : null;
+      const totalDailyPnl = aggregateDailyPnl(items);
+      const changePct = aggregatePct(items, (item) => item.changePct);
+      const confirmedChangePct = changePct == null ? aggregatePct(items, confirmedReturnPct) : null;
+      const navDates = items.map((item) => item.navDate).filter(Boolean).sort();
+      const latestNavDate = navDates.at(-1) || "";
+      const listedItems = items.filter((item) => item.channel === "场内")
+        .sort((a, b) => (Number.isFinite(b.weight) ? b.weight : -1) - (Number.isFinite(a.weight) ? a.weight : -1));
+      const allOtc = items.every((item) => item.channel === "场外");
+      const hasOtc = items.some((item) => item.channel === "场外");
+      const hasQdii = items.some((item) => item.qdii);
+      const badgeText = !allOtc && hasOtc ? "场内+场外" : allOtc ? (hasQdii ? "QDII" : "场外") : "";
+      const groupName = items[0].groupName || items[0].underlying || groupKey;
+      const sortVal = field === "weight" ? totalWeight : field === "dailyPnl" ? totalDailyPnl : (changePct ?? confirmedChangePct);
+      const children = [...items]
+        .sort((a, b) => compareSortValues(a[field], b[field]))
+        .map((position) => ({ kind: "leaf", key: position.id, position, child: true }));
+      topLevel.push({
+        kind: "group",
+        key: "group:" + groupKey,
+        groupKey,
+        groupName,
+        items,
+        weight: totalWeight,
+        dailyPnl: totalDailyPnl,
+        changePct,
+        confirmedChangePct,
+        navDate: latestNavDate,
+        allOtc,
+        leadListed: listedItems[0] || null,
+        badgeText,
+        sortVal,
+        children,
+      });
+    }
+    topLevel.sort((a, b) => compareSortValues(a.sortVal, b.sortVal));
+    const entries = [];
+    for (const entry of topLevel) {
+      entries.push(entry);
+      if (entry.kind === "group" && expandedGroups.has(entry.groupKey)) {
+        entries.push(...entry.children);
+      }
+    }
+    return entries;
+  }
+
+  function toggleGroup(groupKey) {
+    if (expandedGroups.has(groupKey)) expandedGroups.delete(groupKey);
+    else expandedGroups.add(groupKey);
+    renderPositions(true);
+  }
+
+  function renderChangeCell(pctEl, subEl, opts) {
+    const { pct, fallbackPct, otc, navDate, estimate, quote, board, boardLook, isConfirmedBasis } = opts;
+    if (Number.isFinite(pct)) {
+      const styleInfo = board?.pillStyle ? board.pillStyle(pct) : { usePill: false, bg: "", cls: pct > 0 ? "up" : pct < 0 ? "down" : "" };
+      message(pctEl, change(pct));
+      pctEl.classList.toggle("pill", !!styleInfo.usePill);
+      pctEl.classList.toggle("confirmed-fallback", false);
+      pctEl.classList.toggle("up", pct > 0);
+      pctEl.classList.toggle("down", pct < 0);
+      if (pctEl.style) pctEl.style.background = styleInfo.usePill ? styleInfo.bg : "";
+      pctEl.title = otc
+        ? (isConfirmedBasis ? "确认净值涨跌幅" : [estimate?.source || "盘中估算", estimate?.date].filter(Boolean).join(" · "))
+        : change(pct);
+      if (otc) {
+        const navDay = shortHoldingDate(navDate);
+        message(subEl, isConfirmedBasis ? (navDay ? "确 " + navDay : "确") : "估");
+        subEl.classList.toggle("up", false);
+        subEl.classList.toggle("down", false);
+        subEl.title = isConfirmedBasis ? "确认净值口径" : [estimate?.source, estimate?.timestamp].filter(Boolean).join(" · ");
+      } else if (quote && quote.premium != null && boardLook.prem !== false) {
+        message(subEl, "溢" + signedPct(quote.premium));
+        subEl.classList.toggle("up", quote.premium > 0);
+        subEl.classList.toggle("down", quote.premium < 0);
+        subEl.title = `溢价率 ${signedPct(quote.premium)}`;
+      } else if (Number.isFinite(quote?.price) && board?.formatPrice) {
+        message(subEl, board.formatPrice(quote.price));
+        subEl.classList.toggle("up", false);
+        subEl.classList.toggle("down", false);
+        subEl.title = "最新价";
+      } else {
+        message(subEl, "");
+        subEl.classList.toggle("up", false);
+        subEl.classList.toggle("down", false);
+        subEl.title = "";
+      }
+      return;
+    }
+    if (fallbackPct != null) {
+      message(pctEl, change(fallbackPct));
+      pctEl.classList.toggle("pill", false);
+      pctEl.classList.toggle("confirmed-fallback", true);
+      pctEl.classList.toggle("up", fallbackPct > 0);
+      pctEl.classList.toggle("down", fallbackPct < 0);
+      if (pctEl.style) pctEl.style.background = "";
+      const navDay = shortHoldingDate(navDate);
+      pctEl.title = "暂无盘中估算，显示最近确认净值涨跌" + (navDate ? "（" + navDate + "）" : "");
+      message(subEl, navDay ? "确 " + navDay : "确");
+      subEl.classList.toggle("up", false);
+      subEl.classList.toggle("down", false);
+      subEl.title = navDate ? "确认净值日期 " + navDate : "";
+      return;
+    }
+    message(pctEl, "—");
+    pctEl.classList.toggle("pill", false);
+    pctEl.classList.toggle("confirmed-fallback", false);
+    pctEl.classList.toggle("up", false);
+    pctEl.classList.toggle("down", false);
+    if (pctEl.style) pctEl.style.background = "";
+    pctEl.title = otc ? "暂无可用净值涨跌" : "暂无行情";
+    const navDay = otc ? shortHoldingDate(navDate) : "";
+    message(subEl, navDay ? "确 " + navDay : "");
+    subEl.classList.toggle("up", false);
+    subEl.classList.toggle("down", false);
+    subEl.title = navDay ? "确认净值日期 " + navDate : "";
+  }
+
+  function renderMetricCell(metricMain, metricSub, weightVal, dailyPnlVal) {
+    if (metric === "weight") {
+      message(metricMain, weight(weightVal));
+      metricMain.classList.toggle("up", false);
+      metricMain.classList.toggle("down", false);
+      const dailyText = compactPnl(dailyPnlVal);
+      message(metricSub, dailyText);
+      metricSub.classList.toggle("up", Number.isFinite(dailyPnlVal) && dailyPnlVal > 0);
+      metricSub.classList.toggle("down", Number.isFinite(dailyPnlVal) && dailyPnlVal < 0);
+      metricSub.title = Number.isFinite(dailyPnlVal) ? "本期盈亏 " + pnl(dailyPnlVal) : "";
+    } else {
+      message(metricMain, pnl(dailyPnlVal));
+      metricMain.classList.toggle("up", dailyPnlVal > 0);
+      metricMain.classList.toggle("down", dailyPnlVal < 0);
+      const weightText = Number.isFinite(weightVal) ? weight(weightVal) : "";
+      message(metricSub, weightText);
+      metricSub.classList.toggle("up", false);
+      metricSub.classList.toggle("down", false);
+      metricSub.title = weightText ? (typeof weightLabel === "function" ? weightLabel() : "仓位") + " " + weightText : "";
+    }
+  }
+
   function renderPositions(explicitSort = false) {
     if (left.hidden) return;
     const visible = filteredPositions();
@@ -119,21 +320,17 @@
     const field = sortKey === "metric" ? metric : sortKey;
     const focused = rows.contains(document.activeElement) ? document.activeElement : null;
     const top = scroll.scrollTop;
-    const existing = new Map(Array.from(rows.rows, row => [row.dataset.holdingId, row]));
+    const existing = new Map(Array.from(rows.rows, row => [row.dataset.rowKey || row.dataset.holdingId, row]));
     const freezeOrder = !explicitSort && (pointerInRows || focused);
-    const currentIds = new Set(visible.map(position => position.id));
-    for (const [id, row] of existing) {
-      if (!currentIds.has(id)) row.remove();
+    const entries = buildDisplayEntries(visible, field);
+    const currentKeys = new Set(entries.map((entry) => entry.key));
+    for (const [key, row] of existing) {
+      if (!currentKeys.has(key)) row.remove();
     }
-    const sorted = [...visible].sort((a, b) => {
-      const first = a[field], second = b[field];
-      if (!Number.isFinite(first)) return Number.isFinite(second) ? 1 : 0;
-      if (!Number.isFinite(second)) return -1;
-      return (first - second) * sortOrder;
-    });
     let nextRow = rows.firstElementChild;
-    for (const position of sorted) {
-      const row = existing.get(position.id) || createPositionRow(position.id);
+    for (const entry of entries) {
+      const isGroup = entry.kind === "group";
+      const row = existing.get(entry.key) || (isGroup ? createGroupRow(entry.key, entry.groupKey) : createPositionRow(entry.key));
       if (!freezeOrder) {
         if (row !== nextRow) rows.insertBefore(row, nextRow);
         nextRow = row.nextElementSibling;
@@ -145,8 +342,45 @@
       const [codeEl, badge] = meta.children;
       const [pctEl, subEl] = changeCell.children;
       const [metricMain, metricSub] = metricCell.children;
+
+      if (isGroup) {
+        const expanded = expandedGroups.has(entry.groupKey);
+        row._memberIds = new Set(entry.items.map((item) => item.id));
+        row.classList?.toggle?.("holding-otc", entry.allOtc);
+        const [chevron, labelEl] = button.children;
+        message(chevron, expanded ? "▾" : "▸");
+        message(labelEl, entry.groupName);
+        button.setAttribute("aria-expanded", String(expanded));
+        button.title = `${entry.groupName}（${entry.items.length} 项）`;
+        message(codeEl, `${entry.items.length} 项`);
+        badge.hidden = !entry.badgeText;
+        if (entry.badgeText) message(badge, entry.badgeText);
+        const leadSym = entry.leadListed ? safeListedSymbol(entry.leadListed) : null;
+        const nextSpark = !entry.allOtc && showSpark && leadSym && board?.sparkSvg ? board.sparkSvg(leadSym) : "";
+        if (sparkCell.dataset.sparkHtml !== nextSpark) {
+          sparkCell.dataset.sparkHtml = nextSpark;
+          sparkCell.innerHTML = nextSpark;
+        }
+        sparkCell.title = nextSpark ? "代表 ETF 日内走势" : "";
+        renderChangeCell(pctEl, subEl, {
+          pct: entry.changePct,
+          fallbackPct: entry.allOtc ? entry.confirmedChangePct : null,
+          otc: entry.allOtc,
+          navDate: entry.navDate,
+          estimate: null,
+          quote: entry.allOtc ? null : (leadSym ? board?.quote?.(leadSym) : null),
+          board,
+          boardLook,
+          isConfirmedBasis: summary?.basis === "confirmed",
+        });
+        renderMetricCell(metricMain, metricSub, entry.weight, entry.dailyPnl);
+        continue;
+      }
+
+      const position = entry.position;
       const otc = position.channel === "场外";
       row.classList?.toggle?.("holding-otc", otc);
+      row.classList?.toggle?.("holding-child", !!entry.child);
       const sym = otc ? null : safeListedSymbol(position);
       const quote = sym ? board?.quote?.(sym) : null;
 
@@ -164,101 +398,25 @@
       }
       sparkCell.title = nextSpark ? "日内走势" : "";
 
-      if (Number.isFinite(position.changePct)) {
-        const pct = position.changePct;
-        const styleInfo = board?.pillStyle ? board.pillStyle(pct) : { usePill: false, bg: "", cls: pct > 0 ? "up" : pct < 0 ? "down" : "" };
-        message(pctEl, change(pct));
-        pctEl.classList.toggle("pill", !!styleInfo.usePill);
-        pctEl.classList.toggle("confirmed-fallback", false);
-        pctEl.classList.toggle("up", pct > 0);
-        pctEl.classList.toggle("down", pct < 0);
-        if (pctEl.style) pctEl.style.background = styleInfo.usePill ? styleInfo.bg : "";
-        pctEl.title = otc
-          ? (summary?.basis === "confirmed" ? "确认净值涨跌幅" : [position.estimate?.source || "盘中估算", position.estimate?.date].filter(Boolean).join(" · "))
-          : change(pct);
-        if (otc) {
-          const isConfirmed = summary?.basis === "confirmed";
-          const navDay = shortHoldingDate(position.navDate);
-          message(subEl, isConfirmed ? (navDay ? "确 " + navDay : "确") : "估");
-          subEl.classList.toggle("up", false);
-          subEl.classList.toggle("down", false);
-          subEl.title = isConfirmed ? "确认净值口径" : [position.estimate?.source, position.estimate?.timestamp].filter(Boolean).join(" · ");
-        } else if (quote && quote.premium != null && boardLook.prem !== false) {
-          message(subEl, "溢" + signedPct(quote.premium));
-          subEl.classList.toggle("up", quote.premium > 0);
-          subEl.classList.toggle("down", quote.premium < 0);
-          subEl.title = `溢价率 ${signedPct(quote.premium)}`;
-        } else if (Number.isFinite(quote?.price) && board?.formatPrice) {
-          message(subEl, board.formatPrice(quote.price));
-          subEl.classList.toggle("up", false);
-          subEl.classList.toggle("down", false);
-          subEl.title = "最新价";
-        } else {
-          message(subEl, "");
-          subEl.classList.toggle("up", false);
-          subEl.classList.toggle("down", false);
-          subEl.title = "";
-        }
-      } else {
-        const fallbackPct = otc ? confirmedReturnPct(position) : null;
-        if (fallbackPct != null) {
-          message(pctEl, change(fallbackPct));
-          pctEl.classList.toggle("pill", false);
-          pctEl.classList.toggle("confirmed-fallback", true);
-          pctEl.classList.toggle("up", fallbackPct > 0);
-          pctEl.classList.toggle("down", fallbackPct < 0);
-          if (pctEl.style) pctEl.style.background = "";
-          const navDay = shortHoldingDate(position.navDate);
-          pctEl.title = "暂无盘中估算，显示最近确认净值涨跌" + (position.navDate ? "（" + position.navDate + "）" : "");
-          message(subEl, navDay ? "确 " + navDay : "确");
-          subEl.classList.toggle("up", false);
-          subEl.classList.toggle("down", false);
-          subEl.title = position.navDate ? "确认净值日期 " + position.navDate : "";
-        } else {
-          message(pctEl, "—");
-          pctEl.classList.toggle("pill", false);
-          pctEl.classList.toggle("confirmed-fallback", false);
-          pctEl.classList.toggle("up", false);
-          pctEl.classList.toggle("down", false);
-          if (pctEl.style) pctEl.style.background = "";
-          pctEl.title = otc ? "暂无可用净值涨跌" : "暂无行情";
-          const navDay = otc ? shortHoldingDate(position.navDate) : "";
-          message(subEl, navDay ? "确 " + navDay : "");
-          subEl.classList.toggle("up", false);
-          subEl.classList.toggle("down", false);
-          subEl.title = navDay ? "确认净值日期 " + position.navDate : "";
-        }
-      }
-
-      if (metric === "weight") {
-        message(metricMain, weight(position.weight));
-        metricMain.classList.toggle("up", false);
-        metricMain.classList.toggle("down", false);
-        const dailyText = compactPnl(position.dailyPnl);
-        message(metricSub, dailyText);
-        metricSub.classList.toggle("up", Number.isFinite(position.dailyPnl) && position.dailyPnl > 0);
-        metricSub.classList.toggle("down", Number.isFinite(position.dailyPnl) && position.dailyPnl < 0);
-        metricSub.title = Number.isFinite(position.dailyPnl) ? "本期盈亏 " + pnl(position.dailyPnl) : "";
-      } else {
-        message(metricMain, pnl(position.dailyPnl));
-        metricMain.classList.toggle("up", position.dailyPnl > 0);
-        metricMain.classList.toggle("down", position.dailyPnl < 0);
-        const weightText = Number.isFinite(position.weight) ? weight(position.weight) : "";
-        message(metricSub, weightText);
-        metricSub.classList.toggle("up", false);
-        metricSub.classList.toggle("down", false);
-        metricSub.title = weightText ? (typeof weightLabel === "function" ? weightLabel() : "仓位") + " " + weightText : "";
-      }
+      renderChangeCell(pctEl, subEl, {
+        pct: position.changePct,
+        fallbackPct: otc ? confirmedReturnPct(position) : null,
+        otc,
+        navDate: position.navDate,
+        estimate: position.estimate,
+        quote,
+        board,
+        boardLook,
+        isConfirmedBasis: summary?.basis === "confirmed",
+      });
+      renderMetricCell(metricMain, metricSub, position.weight, position.dailyPnl);
     }
     markSelectedHolding();
     if (focused?.isConnected && document.activeElement !== focused) focused.focus({ preventScroll: true });
     scroll.scrollTop = top;
   }
 
-  function createPositionRow(id) {
-    const row = document.createElement("tr");
-    row.dataset.holdingId = id;
-
+  function createHoldingCells(row) {
     const idCell = row.insertCell();
     idCell.className = "holding-identity";
     const button = document.createElement("button");
@@ -292,13 +450,43 @@
     const metricSub = document.createElement("small");
     metricSub.className = "holding-metric-sub";
     metricCell.append(metricMain, metricSub);
+    return button;
+  }
 
+  function createPositionRow(id) {
+    const row = document.createElement("tr");
+    row.dataset.rowKey = id;
+    row.dataset.holdingId = id;
+    createHoldingCells(row);
     row.addEventListener("click", () => selectHoldingById(id));
+    return row;
+  }
+
+  function createGroupRow(rowKey, groupKey) {
+    const row = document.createElement("tr");
+    row.dataset.rowKey = rowKey;
+    row.dataset.groupKey = groupKey;
+    row.className = "holding-group";
+    const button = createHoldingCells(row);
+    const chevron = document.createElement("span");
+    chevron.className = "holding-chevron";
+    chevron.setAttribute("aria-hidden", "true");
+    const labelEl = document.createElement("span");
+    labelEl.className = "holding-group-label";
+    button.append(chevron, labelEl);
+    row.addEventListener("click", () => toggleGroup(groupKey));
     return row;
   }
 
   function markSelectedHolding() {
     for (const row of rows.rows) {
+      if (row.dataset.groupKey) {
+        row.toggleAttribute("data-selected", false);
+        const hasSelected = Boolean(selectedHoldingId && !expandedGroups.has(row.dataset.groupKey)
+          && row._memberIds?.has(selectedHoldingId));
+        row.toggleAttribute("data-has-selected", hasSelected);
+        continue;
+      }
       const selected = row.dataset.holdingId === selectedHoldingId;
       row.toggleAttribute("data-selected", selected);
       const button = row.cells[0].querySelector("button");
@@ -462,6 +650,7 @@
     requestedHoldingId = null;
     if (!position) return false;
     preferredHoldings = true;
+    if (mergeUnderlying) expandedGroups.add(positionGroupKey(position));
     setMode(true);
     selectHolding(position);
     return true;
@@ -500,6 +689,12 @@
     renderPositions(true);
     restoreSelection();
   });
+  mergeToggle?.addEventListener("click", () => {
+    mergeUnderlying = !mergeUnderlying;
+    try { localStorage.setItem(mergeKey, mergeUnderlying ? "1" : "0"); } catch {}
+    mergeToggle.setAttribute("aria-pressed", String(mergeUnderlying));
+    renderPositions(true);
+  });
   metricToggle.addEventListener("click", () => {
     metric = metric === "weight" ? "dailyPnl" : "weight";
     const showingPnl = metric === "dailyPnl";
@@ -519,6 +714,10 @@
     const selected = visible.find((item) => item.id === selectedHoldingId);
     const match = selected && listedSymbol(selected) === symbol ? selected
       : visible.find((item) => listedSymbol(item) === symbol);
+    if (match && mergeUnderlying) {
+      expandedGroups.add(positionGroupKey(match));
+      renderPositions(true);
+    }
     setSelectedHolding(match?.id ?? null);
     showOverview(false);
   });
@@ -540,6 +739,7 @@
       const holding = positions.find((item) => data.id
         ? item.id === data.id : item.channel === data.channel && item.code === data.code);
       if (holding) {
+        if (mergeUnderlying) expandedGroups.add(positionGroupKey(holding));
         selectHolding(holding);
         if (holding.channel === "场外") {
           nav.scrollTop = 0;

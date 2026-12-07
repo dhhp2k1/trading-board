@@ -50,6 +50,9 @@ body.wl-nospark #terminalHoldings :is(.holding-spark-head, .holding-spark) { dis
 }
 #terminalHoldings th[aria-sort="ascending"] button::after { transform: rotate(225deg); margin-bottom: 0; }
 #terminalHoldings tbody tr { min-height: 3.8rem; padding-block: .32rem; border-bottom: 1px solid var(--row); cursor: pointer; transition: background .15s; }
+#terminalHoldings tbody tr.holding-group { background-color: color-mix(in srgb, var(--watch-surface) 75%, var(--panel)); }
+#terminalHoldings tbody tr.holding-group[data-has-selected] { box-shadow: inset 2px 0 0 var(--head); }
+#terminalHoldings tbody tr.holding-child { padding-left: calc(var(--hold-inset-start) + .7rem); box-shadow: inset 2px 0 0 var(--border2); }
 #terminalHoldings tbody tr:hover, #terminalHoldings tbody tr:focus-within { background-color: var(--hl); }
 #terminalHoldings tbody tr[data-selected] { background-color: var(--sel); box-shadow: inset 2px 0 0 var(--head); }
 #terminalHoldings td { min-width: 0; padding: 0; }
@@ -60,6 +63,7 @@ body.wl-nospark #terminalHoldings :is(.holding-spark-head, .holding-spark) { dis
   display: block; max-width: 100%; border: 0; padding: 0; background: transparent; color: var(--white);
   text-align: left; font-weight: 650; line-height: 1.25; overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
 }
+.holding-chevron { display: inline-block; width: .85rem; color: var(--watch-quiet); font-size: .82rem; }
 .holding-name:hover:not(:disabled) { background: transparent; color: var(--white); }
 .holding-meta { display: flex; align-items: center; gap: .3rem; min-width: 0; margin-top: .16rem; color: var(--watch-quiet); font-size: .85rem; line-height: 1.15; }
 .holding-code { flex: 0 1 auto; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }

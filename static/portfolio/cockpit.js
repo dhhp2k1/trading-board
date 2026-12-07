@@ -319,6 +319,8 @@ function publishPortfolioSummary(summary) {
       dailyQuality,
       valuationDate: quote?.date ?? null,
       fallback: quote?.fallback === true,
+      groupKey: holdingGroupKey(h),
+      groupName: record?.underlying || h.underlying || h.underlyingId || h.name || h.code,
       nav: otc ? confirmed?.price : undefined,
       navDate: otc ? confirmed?.date : undefined,
       navSource: otc ? confirmed?.source : undefined,

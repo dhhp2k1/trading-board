@@ -151,6 +151,8 @@ test('embedded portfolio bridges OTC public metadata and estimate while keeping 
   `);
   const otcPos = JSON.parse(JSON.stringify(run.messages.at(-1).data)).positions[0];
   assert.equal(otcPos.qdii, true);
+  assert.equal(otcPos.groupKey, '纳斯达克100');
+  assert.equal(otcPos.groupName, '纳斯达克100');
   assert.ok(Math.abs(otcPos.confirmedChangePct - (7.5026 / 7.4385 - 1) * 100) < 1e-9);
   assert.equal(otcPos.navFreshness, 'qdii_lag');
   assert.equal(otcPos.accNav, 7.5026);
@@ -169,6 +171,8 @@ test('embedded portfolio bridges OTC public metadata and estimate while keeping 
   assert.equal(privateOtc.pnl, null);
   assert.equal(privateOtc.shares, null);
   assert.equal(privateOtc.accNav, 7.5026);
+  assert.equal(privateOtc.groupKey, '纳斯达克100');
+  assert.equal(privateOtc.groupName, '纳斯达克100');
   assert.equal(privateOtc.purchaseStatus, '限制大额申购');
   assert.equal(privateOtc.estimate.price, 7.5401);
   assert.ok(Math.abs(privateOtc.confirmedChangePct - (7.5026 / 7.4385 - 1) * 100) < 1e-9);

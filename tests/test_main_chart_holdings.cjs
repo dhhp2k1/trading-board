@@ -89,6 +89,8 @@ test('holdings refresh updates cells without moving hovered or focused rows', ()
         contains: (name) => this.classes.has(name),
       };
     }
+    get className() { return [...this.classes].join(' '); }
+    set className(value) { this.classes = new Set(String(value || '').split(/\s+/).filter(Boolean)); }
     get rows() { return this.children; }
     get cells() { return this.children; }
     get firstElementChild() { return this.children[0] ?? null; }
@@ -157,7 +159,8 @@ test('holdings refresh updates cells without moving hovered or focused rows', ()
       { id: 'b', name: 'B', code: '021778', channel: '场外', qdii: true, weight: 40, changePct: null, confirmedChangePct: 0.86, navDate: '2026-12-03', dailyPnl: null },
     ];
     let sortKey = 'metric', sortOrder = -1, metric = 'weight', pointerInRows = false;
-    let selectedHoldingId = 'a';
+    let selectedHoldingId = 'a', mergeUnderlying = false;
+    const expandedGroups = new Set();
     const weight = (v) => Number.isFinite(v) ? v.toFixed(2) + '%' : '—';
     const change = (v) => Number.isFinite(v) ? (v > 0 ? '+' : '') + v.toFixed(2) + '%' : '—';
     const pnl = (v) => Number.isFinite(v) ? (v > 0 ? '+' : '') + v.toFixed(0) : '—';
@@ -218,6 +221,47 @@ test('holdings refresh updates cells without moving hovered or focused rows', ()
   channelFilter.value = '';
   run('renderPositions(true)');
   assert.equal(rows.rows[0].dataset.holdingId, 'a');
+
+  // Now enable underlying grouping and test collapsing/expanding 4 Nasdaq-100 OTC funds
+  run(`
+    mergeUnderlying = true;
+    metric = 'weight';
+    selectedHoldingId = 'n1';
+    positions = [
+      { id: 'n1', name: '南方纳斯达克100A', code: '016452', channel: '场外', qdii: true, groupKey: '纳斯达克100', groupName: '纳斯达克100', weight: 0.10, changePct: -2.96, dailyPnl: -2.47, periodStartDate: '2026-12-03', periodEndDate: '2026-12-07' },
+      { id: 'n2', name: '南方纳斯达克100C', code: '016453', channel: '场外', qdii: true, groupKey: '纳斯达克100', groupName: '纳斯达克100', weight: 0.10, changePct: -2.96, dailyPnl: -2.47, periodStartDate: '2026-12-03', periodEndDate: '2026-12-07' },
+      { id: 'n3', name: '摩根纳斯达克100A', code: '019172', channel: '场外', qdii: true, groupKey: '纳斯达克100', groupName: '纳斯达克100', weight: 0.10, changePct: -2.96, dailyPnl: -2.47, periodStartDate: '2026-12-03', periodEndDate: '2026-12-07' },
+      { id: 'n4', name: '摩根纳斯达克100C', code: '019173', channel: '场外', qdii: true, groupKey: '纳斯达克100', groupName: '纳斯达克100', weight: 0.10, changePct: -2.96, dailyPnl: -2.46, periodStartDate: '2026-12-03', periodEndDate: '2026-12-07' },
+      { id: 's1', name: '标普500ETF博时', code: '513500', symbol: 'sh513500', channel: '场内', groupKey: '标普500', groupName: '标普500', weight: 9.76, changePct: -0.78, dailyPnl: -65.10 },
+    ];
+    renderPositions(true);
+  `);
+  assert.equal(rows.rows.length, 2);
+  const [listedRow, groupRow] = rows.rows;
+  assert.equal(listedRow.dataset.holdingId, 's1');
+  assert.equal(groupRow.classList.contains('holding-group'), true);
+  assert.equal(groupRow.classList.contains('holding-otc'), true);
+  assert.equal(groupRow['data-has-selected'], true);
+  assert.equal(groupRow.cells[0].firstElementChild.children[0].textContent, '▸');
+  assert.equal(groupRow.cells[0].firstElementChild.children[1].textContent, '纳斯达克100');
+  assert.equal(groupRow.cells[0].children[1].children[0].textContent, '4 项');
+  assert.equal(groupRow.cells[0].children[1].children[1].textContent, 'QDII');
+  assert.equal(groupRow.cells[1].innerHTML, '');
+  assert.equal(groupRow.cells[2].children[0].textContent, '-2.96%');
+  assert.equal(groupRow.cells[3].children[0].textContent, '0.40%');
+
+  // Expand group
+  groupRow.listeners.click();
+  assert.equal(rows.rows.length, 6);
+  assert.equal(groupRow['data-has-selected'], false);
+  assert.equal(groupRow.cells[0].firstElementChild.children[0].textContent, '▾');
+  assert.equal(rows.rows[2].classList.contains('holding-child'), true);
+  assert.equal(rows.rows[2]['data-selected'], true);
+
+  // Collapse group again
+  groupRow.listeners.click();
+  assert.equal(rows.rows.length, 2);
+  assert.equal(groupRow['data-has-selected'], true);
 });
 
 test('Ctrl+wheel scales the main chart at the pointer without changing board zoom', () => {
