@@ -17,7 +17,7 @@ BJ = 8 * 3600
 
 
 def valid(value):
-    return isinstance(value, (int, float)) and math.isfinite(value) and value > 0
+    return not isinstance(value, bool) and isinstance(value, (int, float)) and math.isfinite(value) and value > 0
 
 
 def overnight(symbol, day_start):

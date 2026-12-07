@@ -108,7 +108,7 @@ def _members():
 
 
 def _finite(value):
-    return isinstance(value, (int, float)) and math.isfinite(value)
+    return not isinstance(value, bool) and isinstance(value, (int, float)) and math.isfinite(value)
 
 
 def _quote_snapshots(symbols, windows, quote_loader):
