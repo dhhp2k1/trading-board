@@ -169,6 +169,8 @@ test('holdings refresh updates cells without moving hovered or focused rows', ()
   const [a, b] = rows.rows;
   const button = a.cells[0].firstElementChild;
   assert.equal(left.classList.contains('holdings-nospark'), false);
+  assert.equal(a.classList.contains('holding-otc'), false);
+  assert.equal(b.classList.contains('holding-otc'), true);
   assert.equal(a.cells[1].innerHTML, '<svg data-sym="sh513500"></svg>');
   assert.equal(b.cells[1].innerHTML, '');
   assert.equal(a.cells[2].children[0].classList.contains('pill'), true);
@@ -177,8 +179,8 @@ test('holdings refresh updates cells without moving hovered or focused rows', ()
   assert.equal(b.cells[2].children[0].classList.contains('pill'), false);
   assert.equal(b.cells[2].children[0].textContent, '+0.86%');
   assert.equal(b.cells[2].children[1].textContent, '确 12-03');
-  assert.equal(a.cells[3].children[2].hidden, false);
-  assert.equal(a.cells[3].children[2].firstElementChild.style.width, '100.0%');
+  assert.equal(a.cells[3].children.length, 2);
+  assert.equal(a.cells[3].children[0].textContent, '60.00%');
 
   run("pointerInRows = true; positions[0].weight = 20; positions[1].weight = 80; renderPositions()");
   assert.deepEqual(rows.rows, [a, b]);
@@ -209,7 +211,6 @@ test('holdings refresh updates cells without moving hovered or focused rows', ()
   assert.equal(b.cells[2].children[0].classList.contains('confirmed-fallback'), false);
   assert.equal(b.cells[2].children[1].textContent, '估');
   assert.equal(b.cells[3].children[1].textContent, '80.00%');
-  assert.equal(b.cells[3].children[2].hidden, true);
 
   run('positions.pop(); renderPositions()');
   assert.equal(rows.rows.length, 0);

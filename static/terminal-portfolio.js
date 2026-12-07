@@ -116,7 +116,6 @@
     const hasListed = visible.some((position) => position.channel === "场内");
     const showSpark = hasListed && boardLook.spark !== false;
     left.classList?.toggle?.("holdings-nospark", !showSpark);
-    const maxWeight = Math.max(20, ...visible.map((position) => (Number.isFinite(position.weight) ? position.weight : 0)));
     const field = sortKey === "metric" ? metric : sortKey;
     const focused = rows.contains(document.activeElement) ? document.activeElement : null;
     const top = scroll.scrollTop;
@@ -145,8 +144,9 @@
       const [button, meta] = identityCell.children;
       const [codeEl, badge] = meta.children;
       const [pctEl, subEl] = changeCell.children;
-      const [metricMain, metricSub, weightBar] = metricCell.children;
+      const [metricMain, metricSub] = metricCell.children;
       const otc = position.channel === "场外";
+      row.classList?.toggle?.("holding-otc", otc);
       const sym = otc ? null : safeListedSymbol(position);
       const quote = sym ? board?.quote?.(sym) : null;
 
@@ -239,11 +239,6 @@
         metricSub.classList.toggle("up", Number.isFinite(position.dailyPnl) && position.dailyPnl > 0);
         metricSub.classList.toggle("down", Number.isFinite(position.dailyPnl) && position.dailyPnl < 0);
         metricSub.title = Number.isFinite(position.dailyPnl) ? "本期盈亏 " + pnl(position.dailyPnl) : "";
-        const hasWeight = Number.isFinite(position.weight) && position.weight > 0;
-        weightBar.hidden = !hasWeight;
-        if (hasWeight && weightBar.firstElementChild?.style) {
-          weightBar.firstElementChild.style.width = Math.max(4, Math.min(100, position.weight / maxWeight * 100)).toFixed(1) + "%";
-        }
       } else {
         message(metricMain, pnl(position.dailyPnl));
         metricMain.classList.toggle("up", position.dailyPnl > 0);
@@ -253,7 +248,6 @@
         metricSub.classList.toggle("up", false);
         metricSub.classList.toggle("down", false);
         metricSub.title = weightText ? (typeof weightLabel === "function" ? weightLabel() : "仓位") + " " + weightText : "";
-        weightBar.hidden = true;
       }
     }
     markSelectedHolding();
@@ -297,12 +291,7 @@
     metricMain.className = "holding-metric-main";
     const metricSub = document.createElement("small");
     metricSub.className = "holding-metric-sub";
-    const weightBar = document.createElement("div");
-    weightBar.className = "holding-weight-bar";
-    weightBar.hidden = true;
-    const weightFill = document.createElement("i");
-    weightBar.append(weightFill);
-    metricCell.append(metricMain, metricSub, weightBar);
+    metricCell.append(metricMain, metricSub);
 
     row.addEventListener("click", () => selectHoldingById(id));
     return row;
