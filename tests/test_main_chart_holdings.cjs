@@ -76,7 +76,18 @@ test('holdings refresh updates cells without moving hovered or focused rows', ()
       this.children = [];
       this.dataset = {};
       this.listeners = {};
-      this.classList = { toggle() {} };
+      this.style = {};
+      this.classes = new Set();
+      this.classList = {
+        toggle: (name, force) => {
+          if (force === undefined) {
+            if (this.classes.has(name)) this.classes.delete(name);
+            else this.classes.add(name);
+          } else if (force) this.classes.add(name);
+          else this.classes.delete(name);
+        },
+        contains: (name) => this.classes.has(name),
+      };
     }
     get rows() { return this.children; }
     get cells() { return this.children; }
@@ -121,19 +132,35 @@ test('holdings refresh updates cells without moving hovered or focused rows', ()
   const channelFilter = { value: '' };
   const status = {};
   const clicks = [];
-  const context = vm.createContext({ document, rows, scroll, channelFilter, status, clicks });
+  const left = new Element();
+  left.hidden = false;
+  const windowMock = {
+    board: {
+      look: () => ({ spark: true, pill: true, prem: true }),
+      sparkSvg: (sym) => `<svg data-sym="${sym}"></svg>`,
+      pillStyle: (pct) => ({ usePill: true, bg: pct >= 0 ? 'rgba(255,59,59,0.12)' : 'rgba(38,208,124,0.12)', cls: pct > 0 ? 'up' : 'down' }),
+      quote: (sym) => (sym === 'sh513500' ? { price: 2.54, premium: 0.12 } : null),
+      formatPrice: (v) => v.toFixed(3),
+    },
+  };
+  const context = vm.createContext({
+    document, rows, scroll, channelFilter, status, clicks, left,
+    window: windowMock,
+    displayCode: (sym) => sym.slice(0, 2).toUpperCase() + ' ' + sym.slice(2),
+  });
   const run = (code) => vm.runInContext(code, context);
   run(`
-    const left = { hidden: false };
-    const summary = { ready: true };
+    const summary = { ready: true, basis: 'intraday' };
     const loadError = '';
     let positions = [
-      { id: 'a', name: 'A', channel: '场内', weight: 60 },
-      { id: 'b', name: 'B', channel: '场外', weight: 40 },
+      { id: 'a', name: 'A', code: '513500', symbol: 'sh513500', channel: '场内', weight: 60, changePct: -0.78, dailyPnl: -120 },
+      { id: 'b', name: 'B', code: '021778', channel: '场外', qdii: true, weight: 40, changePct: null, confirmedChangePct: 0.86, navDate: '2026-12-03', dailyPnl: null },
     ];
     let sortKey = 'metric', sortOrder = -1, metric = 'weight', pointerInRows = false;
     let selectedHoldingId = 'a';
-    const weight = String, change = String, pnl = String;
+    const weight = (v) => Number.isFinite(v) ? v.toFixed(2) + '%' : '—';
+    const change = (v) => Number.isFinite(v) ? (v > 0 ? '+' : '') + v.toFixed(2) + '%' : '—';
+    const pnl = (v) => Number.isFinite(v) ? (v > 0 ? '+' : '') + v.toFixed(0) : '—';
     function message(element, text) { element.textContent = text; }
     function selectHoldingById(id) { clicks.push(id); }
     ${terminal.slice(terminal.indexOf('  function filteredPositions('), terminal.indexOf('  function syncCockpitSelection('))}
@@ -141,9 +168,21 @@ test('holdings refresh updates cells without moving hovered or focused rows', ()
   `);
   const [a, b] = rows.rows;
   const button = a.cells[0].firstElementChild;
+  assert.equal(left.classList.contains('holdings-nospark'), false);
+  assert.equal(a.cells[1].innerHTML, '<svg data-sym="sh513500"></svg>');
+  assert.equal(b.cells[1].innerHTML, '');
+  assert.equal(a.cells[2].children[0].classList.contains('pill'), true);
+  assert.equal(a.cells[2].children[1].textContent, '溢+0.12%');
+  assert.equal(b.cells[2].children[0].classList.contains('confirmed-fallback'), true);
+  assert.equal(b.cells[2].children[0].classList.contains('pill'), false);
+  assert.equal(b.cells[2].children[0].textContent, '+0.86%');
+  assert.equal(b.cells[2].children[1].textContent, '确 12-03');
+  assert.equal(a.cells[3].children[2].hidden, false);
+  assert.equal(a.cells[3].children[2].firstElementChild.style.width, '100.0%');
+
   run("pointerInRows = true; positions[0].weight = 20; positions[1].weight = 80; renderPositions()");
   assert.deepEqual(rows.rows, [a, b]);
-  assert.equal(a.cells[2].textContent, '20');
+  assert.equal(a.cells[3].children[0].textContent, '20.00%');
   assert.equal(scroll.scrollTop, 165);
   assert.equal(button['aria-current'], 'true');
   a.listeners.click();
@@ -161,7 +200,17 @@ test('holdings refresh updates cells without moving hovered or focused rows', ()
   channelFilter.value = '场外';
   run('renderPositions(true)');
   assert.deepEqual(rows.rows, [b]);
+  assert.equal(left.classList.contains('holdings-nospark'), true);
+  assert.equal(b.cells[1].innerHTML, '');
   assert.equal(status.textContent, '');
+
+  run("positions[1].changePct = -2.84; metric = 'dailyPnl'; renderPositions(true)");
+  assert.equal(b.cells[2].children[0].classList.contains('pill'), true);
+  assert.equal(b.cells[2].children[0].classList.contains('confirmed-fallback'), false);
+  assert.equal(b.cells[2].children[1].textContent, '估');
+  assert.equal(b.cells[3].children[1].textContent, '80.00%');
+  assert.equal(b.cells[3].children[2].hidden, true);
+
   run('positions.pop(); renderPositions()');
   assert.equal(rows.rows.length, 0);
   assert.equal(status.textContent, '暂无场外持仓');

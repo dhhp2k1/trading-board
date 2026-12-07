@@ -98,10 +98,12 @@ const cls = (p) => (p > 0 ? "up" : p < 0 ? "down" : "");
 const displayDate = (s) => String(s ?? "").replace(/^(\d{4})[-/](\d{2})[-/](\d{2})(?=$|[ T])/, "$1$2$3");
 
 /* ---------- 行情刷新 ---------- */
+let holdingSymbols = [];
 function ovList() { return ((state.ovMap || {})[state.selected]) || []; }
 function allSymbols() {
   const set = new Set(tickerItems().map((t) => t[0]));
   (state.groups[state.group] || []).forEach((s) => set.add(s));
+  holdingSymbols.forEach((s) => set.add(s));
   if (state.selected) set.add(state.selected);
   ovList().forEach((s) => set.add(s));
   return [...set];
@@ -122,6 +124,7 @@ async function refresh() {
     quotes = Object.assign({}, quotes, data);
     renderTicker();
     renderWatch(prev);
+    window.dispatchEvent(new CustomEvent("board:quotes"));
     renderDetail();
     patchLastBar();
     if (ovList().length) renderOvChips();
@@ -361,8 +364,12 @@ async function loadSparks(want) {
   }
   sparkLoading = false;
   renderWatch();
+  if (document.body.classList.contains("terminal-holdings") && !MINI && look().spark && holdingSymbols.length) {
+    needSparks(holdingSymbols);
+  }
+  window.dispatchEvent(new CustomEvent("board:sparks"));
 }
-function sparkSvg(s, q, heat = false) {
+function sparkSvg(s, q, heat = false, prefix = "") {
   const d = sparkData[s];
   const hasQuote = q.sparkDay && Number.isFinite(q.price) && Number.isFinite(q.timestamp);
   const isNewSession = hasQuote && (!d || q.sparkDay > d.day);
@@ -384,7 +391,8 @@ function sparkSvg(s, q, heat = false) {
   const y = (v) => (H - 2 - (v - lo) / (hi - lo) * (H - 4)).toFixed(1);
   const line = pts.map((v, i) => `${(i / n * W).toFixed(1)},${y(v)}`).join(" ");
   const c = `rgb(${upDownRGB(pts[pts.length - 1] - base).join(",")})`;
-  const id = "g" + (heat ? "heat" : "list") + s.replace(/[^a-z0-9]/gi, "");
+  const gradPrefix = prefix || (heat ? "heat" : "list");
+  const id = "g" + gradPrefix + s.replace(/[^a-z0-9]/gi, "");
   return `<svg class="${className}" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none">
     <line x1="0" x2="${W}" y1="${y(base)}" y2="${y(base)}" class="base"/>
     ${pts.length === 1 ? `<circle cx="${W / 2}" cy="${y(pts[0])}" r="2" fill="${c}"/>` : `
@@ -428,7 +436,7 @@ function applyLook() {
     });
   }
 }
-function setLook(patch) { state.look = Object.assign(look(), patch); save(); applyLook(); renderLookPop(); renderWatch(); }
+function setLook(patch) { state.look = Object.assign(look(), patch); save(); applyLook(); renderLookPop(); renderWatch(); window.dispatchEvent(new CustomEvent("board:look")); }
 function renderLookPop() {
   const L = look();
   $("#lkThemes").innerHTML = Object.entries(THEMES).map(([k, t]) =>
@@ -1327,6 +1335,30 @@ window.board = {
   },
   showEventOnChart,
   displayCode,
+  setHoldingSymbols(list) {
+    const next = [...new Set((Array.isArray(list) ? list : [])
+      .map((s) => (typeof s === "string" ? normSymbol(s) : null))
+      .filter(Boolean))];
+    const changed = next.length !== holdingSymbols.length || next.some((s, i) => s !== holdingSymbols[i]);
+    holdingSymbols = next;
+    if (!holdingSymbols.length) return;
+    if (document.body.classList.contains("terminal-holdings") && !MINI && look().spark) {
+      needSparks(holdingSymbols);
+    }
+    if (changed && holdingSymbols.some((s) => !quotes[s])) refresh();
+  },
+  sparkSvg: (symbol) => sparkSvg(symbol, quotes[symbol] || {}, false, "hold"),
+  pillStyle(pct) {
+    const usePill = !!look().pill;
+    if (!usePill || pct == null || !Number.isFinite(pct) || Math.abs(pct) < 0.005) {
+      return { usePill, bg: usePill ? "var(--input)" : "", cls: cls(pct) };
+    }
+    const a = Math.min(.24, .08 + Math.abs(pct) / 75);
+    const c = upDownRGB(pct);
+    return { usePill, bg: `rgba(${c.join(",")},${a.toFixed(2)})`, cls: cls(pct) };
+  },
+  look: () => look(),
+  formatPrice: (v) => fmt(v),
 };
 const QUOTE_PERIODS = [["1D", "近 1 个交易日"], ["1W", "近 1 周"], ["1M", "近 1 个月"],
   ["3M", "近 3 个月"], ["6M", "近 6 个月"], ["YTD", "年初至今"], ["1Y", "近 1 年"]];
@@ -1471,6 +1503,7 @@ document.body.classList.toggle("greenUp", !state.redUp);
 $("#redUp").onchange = (e) => {
   state.redUp = e.target.checked; save();
   document.body.classList.toggle("greenUp", !state.redUp); renderWatch(); if (chartData) renderChart(chartData, false);
+  window.dispatchEvent(new CustomEvent("board:look"));
 };
 
 /* ---------- 界面缩放：小窗口保留默认字号，大窗口按可用空间放大 ---------- */

@@ -285,6 +285,9 @@ function publishPortfolioSummary(summary) {
         && Number.isFinite(point[1]) && point[1] > 0)
       .map(([date, price]) => [date, price]) : [];
     const confirmed = otc ? record?.confirmed : null;
+    const confirmedChangePct = Number.isFinite(confirmed?.price) && confirmed.price > 0
+      && Number.isFinite(confirmed?.previous) && confirmed.previous > 0
+      ? (confirmed.price / confirmed.previous - 1) * 100 : null;
     const intraday = otc && record?.intraday && !record.intraday.fallback && record.intraday.method !== 'nav' ? record.intraday : null;
     const estBase = Number.isFinite(intraday?.baselinePrice) && intraday.baselinePrice > 0
       ? intraday.baselinePrice
@@ -320,6 +323,7 @@ function publishPortfolioSummary(summary) {
       navDate: otc ? confirmed?.date : undefined,
       navSource: otc ? confirmed?.source : undefined,
       ...(otc ? {
+        confirmedChangePct,
         navFreshness: confirmed?.freshness ?? null,
         accNav: Number.isFinite(confirmed?.accNav) && confirmed.accNav > 0 ? confirmed.accNav : null,
         purchaseStatus: typeof confirmed?.purchaseStatus === 'string' && confirmed.purchaseStatus ? confirmed.purchaseStatus : null,

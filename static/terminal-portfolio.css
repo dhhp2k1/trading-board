@@ -11,24 +11,86 @@ body.mini #terminalNav { display: none !important; }
 
 #terminalHoldings { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 #terminalHoldings[hidden], #terminalNav[hidden] { display: none; }
-.terminal-holdings-controls { display: flex; gap: .3rem; padding: .35rem .4rem; flex-wrap: wrap; border-bottom: 1px solid var(--line); }
+.terminal-holdings-controls { display: flex; gap: .3rem; padding: .35rem .55rem; flex-wrap: wrap; border-bottom: 1px solid var(--line); background: var(--watch-surface); }
 .terminal-holdings-controls :is(button, select), #terminalAllHoldings { padding-inline: .45rem; }
 #terminalAllHoldings { margin-left: auto; white-space: nowrap; }
-.terminal-holdings-controls [aria-pressed="true"], #terminalAllHoldings[aria-expanded="true"] { background: var(--sel); color: var(--text); }
+.terminal-holdings-controls [aria-pressed="true"], #terminalAllHoldings[aria-expanded="true"] { background: var(--sel); color: var(--white); }
 .terminal-holdings-scroll { flex: 1; min-height: 0; overflow: auto; scrollbar-gutter: stable; }
-#terminalHoldings table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
-#terminalHoldings th, #terminalHoldings td { padding: .35rem .4rem; text-align: right; white-space: nowrap; }
-#terminalHoldings th { position: sticky; top: 0; background: var(--panel); }
-#terminalHoldings th:first-child, #terminalHoldings td:first-child { text-align: left; white-space: normal; }
-#terminalHoldings tbody tr { border-bottom: 1px solid var(--line); cursor: pointer; }
-#terminalHoldings tbody tr:hover, #terminalHoldings tr:focus-within { background: var(--hl); }
-#terminalHoldings tbody tr[data-selected] { background: var(--sel); }
-#terminalHoldings td button { border: 0; padding: 0; background: none; color: inherit; text-align: left; overflow-wrap: anywhere; }
-#terminalHoldingStatus { margin: .5rem .65rem; }
+#terminalHoldings table, #terminalHoldings thead, #terminalHoldings tbody { display: block; }
+#terminalHoldings table {
+  width: 100%; color: var(--white); font-variant-numeric: tabular-nums;
+  --hold-left-columns: minmax(0, 1fr) minmax(0, .95fr);
+  --hold-right-columns: 5.15rem 5.1rem;
+  --hold-gap: .35rem;
+  --hold-inset-start: .8rem;
+  --hold-inset-end: .45rem;
+}
+#terminalHoldings.holdings-nospark table,
+body.wl-nospark #terminalHoldings table { --hold-left-columns: minmax(0, 1fr); }
+#terminalHoldings.holdings-nospark :is(.holding-spark-head, .holding-spark),
+body.wl-nospark #terminalHoldings :is(.holding-spark-head, .holding-spark) { display: none; }
+#terminalHoldings tr {
+  display: grid; grid-template-columns: var(--hold-left-columns) var(--hold-right-columns);
+  column-gap: var(--hold-gap); align-items: center;
+  padding-inline: var(--hold-inset-start) var(--hold-inset-end);
+}
+#terminalHoldings :is(th, td):first-child { grid-column: 1; }
+#terminalHoldings :is(.holding-spark-head, .holding-spark) { grid-column: 2; }
+#terminalHoldings :is(.holding-change-head, .holding-change) { grid-column: -3 / -2; }
+#terminalHoldings :is(.holding-metric-head, .holding-metric) { grid-column: -2 / -1; }
+#terminalHoldings thead { position: sticky; top: 0; z-index: 2; background: var(--watch-surface); border-bottom: 1px solid var(--line); }
+#terminalHoldings th { min-width: 0; padding: 0; text-align: right; color: var(--watch-quiet); font-size: .87rem; font-weight: 500; white-space: nowrap; }
+#terminalHoldings th:first-child { padding-block: .48rem; text-align: left; }
+#terminalHoldings .holding-spark-head { padding-block: .48rem; text-align: center; }
+#terminalHoldings th button { position: relative; max-width: 100%; padding: .48rem 0; border: 0; background: transparent; color: var(--watch-quiet); white-space: nowrap; font-size: .87rem; font-weight: 500; }
+#terminalHoldings th button:hover, #terminalHoldings th[aria-sort] button { background: transparent; color: var(--white); }
+#terminalHoldings th[aria-sort] button::after {
+  content: ""; display: inline-block; width: .3rem; height: .3rem;
+  margin: 0 .15rem .16rem .34rem; border: solid var(--head); border-width: 0 1px 1px 0; transform: rotate(45deg);
+}
+#terminalHoldings th[aria-sort="ascending"] button::after { transform: rotate(225deg); margin-bottom: 0; }
+#terminalHoldings tbody tr { min-height: 3.8rem; padding-block: .32rem; border-bottom: 1px solid var(--row); cursor: pointer; transition: background .15s; }
+#terminalHoldings tbody tr:hover, #terminalHoldings tbody tr:focus-within { background-color: var(--hl); }
+#terminalHoldings tbody tr[data-selected] { background-color: var(--sel); box-shadow: inset 2px 0 0 var(--head); }
+#terminalHoldings td { min-width: 0; padding: 0; }
+.holding-identity { display: flex; flex-direction: column; min-width: 0; }
+.holding-name {
+  display: block; max-width: 100%; border: 0; padding: 0; background: transparent; color: var(--white);
+  text-align: left; font-weight: 650; line-height: 1.25; overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
+}
+.holding-name:hover:not(:disabled) { background: transparent; color: var(--white); }
+.holding-meta { display: flex; align-items: center; gap: .3rem; min-width: 0; margin-top: .16rem; color: var(--watch-quiet); font-size: .85rem; line-height: 1.15; }
+.holding-code { flex: 0 1 auto; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.holding-badge { flex: none; padding: 0 .24rem; border: 1px solid var(--border2); border-radius: .2rem; font-size: .72rem; line-height: 1.25; color: var(--watch-quiet); }
+.holding-badge[hidden] { display: none; }
+.holding-spark { min-width: 0; }
+.holding-spark .sp { display: block; width: 100%; height: 1.8rem; }
+.holding-spark .sp line.base { stroke: var(--muted); stroke-width: .6; stroke-dasharray: 2 2; vector-effect: non-scaling-stroke; opacity: .7; }
+.holding-change, .holding-metric {
+  position: relative;
+  display: grid; grid-template: 1.6rem 1.05rem / minmax(0, 1fr);
+  align-items: center; justify-items: end; row-gap: .1rem; text-align: right; line-height: 1.18;
+}
+.holding-pct { max-width: 100%; font-weight: 650; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.holding-pct:not(.up, .down) { color: var(--watch-quiet); }
+.holding-pct.pill { min-width: 4.4rem; padding: .23rem .32rem; border-radius: .3rem; text-align: right; }
+.holding-pct.confirmed-fallback { min-width: 4.4rem; padding: .18rem .3rem; border: 1px dashed var(--border2); border-radius: .3rem; font-weight: 600; opacity: .82; background: transparent; text-align: right; }
+.holding-sub, .holding-metric-sub { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: .82rem; }
+.holding-sub:not(.up, .down), .holding-metric-sub:not(.up, .down) { color: var(--watch-quiet); }
+.holding-metric-main { max-width: 100%; font-weight: 650; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.holding-metric-main:not(.up, .down) { color: var(--white); }
+.holding-weight-bar { position: absolute; left: 0; right: 0; bottom: -.24rem; height: 2px; background: rgba(128,128,128,.22); border-radius: 2px; overflow: hidden; }
+.holding-weight-bar[hidden] { display: none; }
+.holding-weight-bar i { display: block; height: 100%; background: color-mix(in srgb, var(--head) 68%, transparent); border-radius: 2px; }
+body.wl-dense #terminalHoldings tbody tr { min-height: 3.05rem; padding-block: .18rem; }
+body.wl-dense #terminalHoldings .holding-spark .sp { height: 1.12rem; }
+#terminalHoldingStatus { margin: .5rem .65rem; color: var(--watch-quiet); }
 #terminalHoldingStatus:empty { display: none; }
-#terminalHoldings th button { border: 0; background: none; color: inherit; padding: 0; white-space: nowrap; }
-#terminalHoldings th[aria-sort="descending"] button::after { content: " ↓"; }
-#terminalHoldings th[aria-sort="ascending"] button::after { content: " ↑"; }
+
+@container (max-width: 21rem) {
+  #terminalHoldings table { --hold-left-columns: minmax(0, 1fr); --hold-inset-start: .55rem; --hold-inset-end: .35rem; }
+  #terminalHoldings :is(.holding-spark-head, .holding-spark) { display: none; }
+}
 
 body.terminal-overview:not(.mini) #center,
 body.terminal-overview:not(.mini) #right,
@@ -43,11 +105,6 @@ body.terminal-otc:not(.mini) #right { display: none; }
 .terminal-metrics { margin: .4rem 0 0; font-variant-numeric: tabular-nums; }
 .terminal-metrics > div { display: flex; flex-wrap: wrap; justify-content: space-between; gap: .25rem .55rem; }
 .terminal-metrics dd { margin: 0; }
-#terminalHoldings td:first-child { max-width: 0; width: 55%; }
-#terminalHoldings td button { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; font-weight: 600; }
-#terminalHoldings td small { display: block; margin-top: .2rem; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: var(--axis); }
-#terminalHoldings tbody td { padding-block: .6rem; }
-#terminalHoldings tr[data-selected] td:first-child { box-shadow: inset 2px 0 var(--accent); }
 .fund-layout {
   flex: 1 0 auto; display: grid; min-width: 0; align-content: start; padding: clamp(.85rem, 2.2cqw, 2rem);
   gap: .85rem; grid-template-columns: minmax(0, 1fr);

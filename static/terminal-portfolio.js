@@ -72,11 +72,51 @@
     return channel ? positions.filter((position) => position.channel === channel) : positions;
   }
 
+  function safeListedSymbol(position) {
+    if (position.channel !== "场内") return null;
+    if (typeof normSymbol === "function") {
+      return (typeof position.symbol === "string" && normSymbol(position.symbol))
+        || (typeof position.code === "string" && normSymbol(position.code)) || null;
+    }
+    if (typeof position.symbol === "string" && /^(sh|sz|bj|hk)\d+$/i.test(position.symbol)) return position.symbol.toLowerCase();
+    return null;
+  }
+
+  function shortHoldingDate(iso) {
+    return typeof iso === "string" && /^\d{4}-\d{2}-\d{2}$/.test(iso) ? iso.slice(5) : "";
+  }
+
+  function confirmedReturnPct(position) {
+    if (Number.isFinite(position.confirmedChangePct)) return position.confirmedChangePct;
+    const hist = Array.isArray(position.navHistory) ? position.navHistory : [];
+    if (hist.length < 2) return null;
+    const prev = hist.at(-2)?.[1], cur = hist.at(-1)?.[1];
+    return Number.isFinite(prev) && prev > 0 && Number.isFinite(cur) && cur > 0 ? (cur / prev - 1) * 100 : null;
+  }
+
+  function compactPnl(value) {
+    if (!Number.isFinite(value)) return "";
+    if (Math.abs(value) >= 10000) {
+      return (value > 0 ? "+" : "-") + "¥" + (Math.abs(value) / 10000).toFixed(2) + "万";
+    }
+    return pnl(value);
+  }
+
+  function signedPct(value) {
+    return (value > 0 ? "+" : "") + value.toFixed(2) + "%";
+  }
+
   function renderPositions(explicitSort = false) {
     if (left.hidden) return;
     const visible = filteredPositions();
     message(status, loadError || (!summary?.ready ? "正在读取持仓…"
       : visible.length ? "" : channelFilter.value ? `暂无${channelFilter.value}持仓` : "暂无持仓"));
+    const board = typeof window !== "undefined" ? window.board : null;
+    const boardLook = board?.look?.() || { spark: true, pill: true, prem: true };
+    const hasListed = visible.some((position) => position.channel === "场内");
+    const showSpark = hasListed && boardLook.spark !== false;
+    left.classList?.toggle?.("holdings-nospark", !showSpark);
+    const maxWeight = Math.max(20, ...visible.map((position) => (Number.isFinite(position.weight) ? position.weight : 0)));
     const field = sortKey === "metric" ? metric : sortKey;
     const focused = rows.contains(document.activeElement) ? document.activeElement : null;
     const top = scroll.scrollTop;
@@ -101,17 +141,120 @@
       } else if (!row.parentElement) {
         rows.append(row);
       }
-      const [identityCell, changeCell, metricCell] = row.cells;
-      const [button, identity] = identityCell.children;
+      const [identityCell, sparkCell, changeCell, metricCell] = row.cells;
+      const [button, meta] = identityCell.children;
+      const [codeEl, badge] = meta.children;
+      const [pctEl, subEl] = changeCell.children;
+      const [metricMain, metricSub, weightBar] = metricCell.children;
+      const otc = position.channel === "场外";
+      const sym = otc ? null : safeListedSymbol(position);
+      const quote = sym ? board?.quote?.(sym) : null;
+
       message(button, position.name || position.code);
-      identity.textContent = [position.code, position.account].filter(Boolean).join(" · ");
       button.title = [position.name, position.code, position.account].filter(Boolean).join(" · ");
-      message(changeCell, change(position.changePct));
-      changeCell.classList.toggle("up", position.changePct > 0);
-      changeCell.classList.toggle("down", position.changePct < 0);
-      message(metricCell, metric === "weight" ? weight(position.weight) : pnl(position.dailyPnl));
-      metricCell.classList.toggle("up", metric === "dailyPnl" && position.dailyPnl > 0);
-      metricCell.classList.toggle("down", metric === "dailyPnl" && position.dailyPnl < 0);
+      const codeLabel = sym && typeof displayCode === "function" ? displayCode(sym) : position.code;
+      message(codeEl, [codeLabel, position.account].filter(Boolean).join(" · "));
+      badge.hidden = !otc;
+      if (otc) message(badge, position.qdii ? "QDII" : "场外");
+
+      const nextSpark = !otc && showSpark && sym && board?.sparkSvg ? board.sparkSvg(sym) : "";
+      if (sparkCell.dataset.sparkHtml !== nextSpark) {
+        sparkCell.dataset.sparkHtml = nextSpark;
+        sparkCell.innerHTML = nextSpark;
+      }
+      sparkCell.title = nextSpark ? "日内走势" : "";
+
+      if (Number.isFinite(position.changePct)) {
+        const pct = position.changePct;
+        const styleInfo = board?.pillStyle ? board.pillStyle(pct) : { usePill: false, bg: "", cls: pct > 0 ? "up" : pct < 0 ? "down" : "" };
+        message(pctEl, change(pct));
+        pctEl.classList.toggle("pill", !!styleInfo.usePill);
+        pctEl.classList.toggle("confirmed-fallback", false);
+        pctEl.classList.toggle("up", pct > 0);
+        pctEl.classList.toggle("down", pct < 0);
+        if (pctEl.style) pctEl.style.background = styleInfo.usePill ? styleInfo.bg : "";
+        pctEl.title = otc
+          ? (summary?.basis === "confirmed" ? "确认净值涨跌幅" : [position.estimate?.source || "盘中估算", position.estimate?.date].filter(Boolean).join(" · "))
+          : change(pct);
+        if (otc) {
+          const isConfirmed = summary?.basis === "confirmed";
+          const navDay = shortHoldingDate(position.navDate);
+          message(subEl, isConfirmed ? (navDay ? "确 " + navDay : "确") : "估");
+          subEl.classList.toggle("up", false);
+          subEl.classList.toggle("down", false);
+          subEl.title = isConfirmed ? "确认净值口径" : [position.estimate?.source, position.estimate?.timestamp].filter(Boolean).join(" · ");
+        } else if (quote && quote.premium != null && boardLook.prem !== false) {
+          message(subEl, "溢" + signedPct(quote.premium));
+          subEl.classList.toggle("up", quote.premium > 0);
+          subEl.classList.toggle("down", quote.premium < 0);
+          subEl.title = `溢价率 ${signedPct(quote.premium)}`;
+        } else if (Number.isFinite(quote?.price) && board?.formatPrice) {
+          message(subEl, board.formatPrice(quote.price));
+          subEl.classList.toggle("up", false);
+          subEl.classList.toggle("down", false);
+          subEl.title = "最新价";
+        } else {
+          message(subEl, "");
+          subEl.classList.toggle("up", false);
+          subEl.classList.toggle("down", false);
+          subEl.title = "";
+        }
+      } else {
+        const fallbackPct = otc ? confirmedReturnPct(position) : null;
+        if (fallbackPct != null) {
+          message(pctEl, change(fallbackPct));
+          pctEl.classList.toggle("pill", false);
+          pctEl.classList.toggle("confirmed-fallback", true);
+          pctEl.classList.toggle("up", fallbackPct > 0);
+          pctEl.classList.toggle("down", fallbackPct < 0);
+          if (pctEl.style) pctEl.style.background = "";
+          const navDay = shortHoldingDate(position.navDate);
+          pctEl.title = "暂无盘中估算，显示最近确认净值涨跌" + (position.navDate ? "（" + position.navDate + "）" : "");
+          message(subEl, navDay ? "确 " + navDay : "确");
+          subEl.classList.toggle("up", false);
+          subEl.classList.toggle("down", false);
+          subEl.title = position.navDate ? "确认净值日期 " + position.navDate : "";
+        } else {
+          message(pctEl, "—");
+          pctEl.classList.toggle("pill", false);
+          pctEl.classList.toggle("confirmed-fallback", false);
+          pctEl.classList.toggle("up", false);
+          pctEl.classList.toggle("down", false);
+          if (pctEl.style) pctEl.style.background = "";
+          pctEl.title = otc ? "暂无可用净值涨跌" : "暂无行情";
+          const navDay = otc ? shortHoldingDate(position.navDate) : "";
+          message(subEl, navDay ? "确 " + navDay : "");
+          subEl.classList.toggle("up", false);
+          subEl.classList.toggle("down", false);
+          subEl.title = navDay ? "确认净值日期 " + position.navDate : "";
+        }
+      }
+
+      if (metric === "weight") {
+        message(metricMain, weight(position.weight));
+        metricMain.classList.toggle("up", false);
+        metricMain.classList.toggle("down", false);
+        const dailyText = compactPnl(position.dailyPnl);
+        message(metricSub, dailyText);
+        metricSub.classList.toggle("up", Number.isFinite(position.dailyPnl) && position.dailyPnl > 0);
+        metricSub.classList.toggle("down", Number.isFinite(position.dailyPnl) && position.dailyPnl < 0);
+        metricSub.title = Number.isFinite(position.dailyPnl) ? "本期盈亏 " + pnl(position.dailyPnl) : "";
+        const hasWeight = Number.isFinite(position.weight) && position.weight > 0;
+        weightBar.hidden = !hasWeight;
+        if (hasWeight && weightBar.firstElementChild?.style) {
+          weightBar.firstElementChild.style.width = Math.max(4, Math.min(100, position.weight / maxWeight * 100)).toFixed(1) + "%";
+        }
+      } else {
+        message(metricMain, pnl(position.dailyPnl));
+        metricMain.classList.toggle("up", position.dailyPnl > 0);
+        metricMain.classList.toggle("down", position.dailyPnl < 0);
+        const weightText = Number.isFinite(position.weight) ? weight(position.weight) : "";
+        message(metricSub, weightText);
+        metricSub.classList.toggle("up", false);
+        metricSub.classList.toggle("down", false);
+        metricSub.title = weightText ? (typeof weightLabel === "function" ? weightLabel() : "仓位") + " " + weightText : "";
+        weightBar.hidden = true;
+      }
     }
     markSelectedHolding();
     if (focused?.isConnected && document.activeElement !== focused) focused.focus({ preventScroll: true });
@@ -121,11 +264,46 @@
   function createPositionRow(id) {
     const row = document.createElement("tr");
     row.dataset.holdingId = id;
+
+    const idCell = row.insertCell();
+    idCell.className = "holding-identity";
     const button = document.createElement("button");
     button.type = "button";
-    row.insertCell().append(button, document.createElement("small"));
-    row.insertCell();
-    row.insertCell();
+    button.className = "holding-name";
+    const meta = document.createElement("small");
+    meta.className = "holding-meta";
+    const codeEl = document.createElement("span");
+    codeEl.className = "holding-code";
+    const badge = document.createElement("span");
+    badge.className = "holding-badge";
+    badge.hidden = true;
+    meta.append(codeEl, badge);
+    idCell.append(button, meta);
+
+    const sparkCell = row.insertCell();
+    sparkCell.className = "holding-spark";
+
+    const changeCell = row.insertCell();
+    changeCell.className = "holding-change";
+    const pctEl = document.createElement("span");
+    pctEl.className = "holding-pct";
+    const subEl = document.createElement("small");
+    subEl.className = "holding-sub";
+    changeCell.append(pctEl, subEl);
+
+    const metricCell = row.insertCell();
+    metricCell.className = "holding-metric";
+    const metricMain = document.createElement("span");
+    metricMain.className = "holding-metric-main";
+    const metricSub = document.createElement("small");
+    metricSub.className = "holding-metric-sub";
+    const weightBar = document.createElement("div");
+    weightBar.className = "holding-weight-bar";
+    weightBar.hidden = true;
+    const weightFill = document.createElement("i");
+    weightBar.append(weightFill);
+    metricCell.append(metricMain, metricSub, weightBar);
+
     row.addEventListener("click", () => selectHoldingById(id));
     return row;
   }
@@ -191,6 +369,7 @@
     holdings.setAttribute("aria-pressed", String(showHoldings));
     if (!showHoldings) showOverview(false);
     if (showHoldings) {
+      window.board?.setHoldingSymbols?.(positions.filter((p) => p.channel === "场内").map(listedSymbol).filter(Boolean));
       renderPositions();
       scroll.scrollTop = scrollTop;
       restoreSelection();
@@ -340,6 +519,9 @@
     metricHeader.title = showingPnl ? "本期盈亏" : weightLabel();
     renderPositions(true);
   });
+  window.addEventListener("board:quotes", () => { if (!left.hidden) renderPositions(); });
+  window.addEventListener("board:sparks", () => { if (!left.hidden) renderPositions(); });
+  window.addEventListener("board:look", () => { if (!left.hidden) renderPositions(); });
   window.addEventListener("board:select", (event) => {
     if (left.hidden || document.body.classList.contains("mini")) return;
     const symbol = event.detail?.symbol;
@@ -385,6 +567,7 @@
       const firstReady = summary?.ready !== true && data.ready === true;
       summary = data;
       positions = Array.isArray(data.positions) ? data.positions : [];
+      window.board?.setHoldingSymbols?.(positions.filter((p) => p.channel === "场内").map(listedSymbol).filter(Boolean));
       if (metric === "weight") metricHeader.title = weightLabel();
       renderPositions();
       if (selectedHoldingId !== null && !positions.some((item) => item.id === selectedHoldingId)) {
