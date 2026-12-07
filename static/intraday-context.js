@@ -11,6 +11,7 @@
   const compact = (v) => String(v || "").replace(/^(\d{4})-(\d{2})-(\d{2})/, "$1$2$3");
   let symbol, industry, session, overlay, chartKey;
   let generation = 0;
+  let industryTimer = null;
   const busy = new Map();
 
   function removeLine() {
@@ -135,6 +136,7 @@
   function update() {
     const s=board.selected;
     if(s===symbol) return;
+    if (industryTimer) { clearTimeout(industryTimer); industryTimer = null; }
     symbol=s;generation++;overlay=null;removeLine();renderIndustry(null);renderSession(null);
     el("industryPlot").setAttribute("aria-pressed", "false");
     box.hidden = !stock(s);
@@ -143,8 +145,11 @@
     overlay = reference ? "session" : null;
     notice = "";
     el("industryBlock").hidden = box.hidden;
-    if(stock(s)) el("industryMeta").textContent="正在查询行业与成分行情…";
-    load("industry");load("session");
+    if(stock(s)) {
+      el("industryMeta").textContent="正在查询行业与成分行情…";
+      industryTimer = setTimeout(() => { industryTimer = null; load("industry"); }, 250);
+    }
+    load("session");
   }
   window.addEventListener("board:select",update);
   window.addEventListener("board:quote",() => { if(board.selected!==symbol) update(); });

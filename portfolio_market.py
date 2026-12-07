@@ -1,7 +1,9 @@
 """Dated market inputs for the local portfolio tracker."""
 import json
+import os
 import re
 import sqlite3
+import sys
 from concurrent.futures import ThreadPoolExecutor, wait
 from contextlib import closing
 from datetime import date, datetime, time, timedelta, timezone
@@ -11,9 +13,11 @@ from etf_peers import catalog, number, positive
 
 BJ = timezone(timedelta(hours=8))
 CLOSE = time(15)
-POOL = ThreadPoolExecutor(max_workers=6, thread_name_prefix="portfolio-market")
+POOL = ThreadPoolExecutor(max_workers=20, thread_name_prefix="portfolio-market")
 LOCK = Lock()
 PENDING = {}
+_DB_CACHE = {}
+_DB_LOCK = Lock()
 RETRY_SECONDS = 25
 SYMBOL = re.compile(r"(sh|sz|bj)\d{6}")
 FUND = re.compile(r"\d{6}")
@@ -56,32 +60,75 @@ def _stamp(value):
         return None
 
 
+def _ensure_cache(path):
+    key_path = os.path.abspath(str(path))
+    exists = os.path.exists(key_path)
+    with _DB_LOCK:
+        bucket = _DB_CACHE.get(key_path)
+        if bucket is not None and (exists or not bucket["inited"]):
+            return bucket
+        entries = {}
+        if exists:
+            with closing(sqlite3.connect(key_path, timeout=1)) as db, db:
+                db.execute("PRAGMA journal_mode=WAL")
+                db.execute("PRAGMA synchronous=NORMAL")
+                db.execute("""
+                    CREATE TABLE IF NOT EXISTS portfolio_source_cache (
+                        key TEXT PRIMARY KEY, payload TEXT, observed REAL, attempted REAL
+                    )
+                """)
+                for row in db.execute("SELECT key, payload, observed, attempted FROM portfolio_source_cache"):
+                    try:
+                        entries[row[0]] = (json.loads(row[1]) if row[1] else None, row[2], row[3])
+                    except ValueError:
+                        pass
+        bucket = {"entries": entries, "inited": exists}
+        _DB_CACHE[key_path] = bucket
+        return bucket
+
+
 def _read_cache(path, key):
-    with closing(sqlite3.connect(path, timeout=1)) as db, db:
+    bucket = _ensure_cache(path)
+    with _DB_LOCK:
+        hit = bucket["entries"].get(key)
+    return hit if hit is not None else (None, 0, 0)
+
+
+def _write_cache(path, key, value, observed, attempted):
+    _flush_cache(path, {key: (value, observed, attempted)})
+
+
+def _flush_cache(path, dirty):
+    if not dirty:
+        return
+    key_path = os.path.abspath(str(path))
+    bucket = _ensure_cache(key_path)
+    rows = []
+    with _DB_LOCK:
+        for key, (value, observed, attempted) in dirty.items():
+            bucket["entries"][key] = (value, observed, attempted)
+            rows.append((key, json.dumps(value, ensure_ascii=False) if value else None, observed, attempted))
+        bucket["inited"] = True
+    with closing(sqlite3.connect(key_path, timeout=1)) as db, db:
+        db.execute("PRAGMA journal_mode=WAL")
+        db.execute("PRAGMA synchronous=NORMAL")
         db.execute("""
             CREATE TABLE IF NOT EXISTS portfolio_source_cache (
                 key TEXT PRIMARY KEY, payload TEXT, observed REAL, attempted REAL
             )
         """)
-        row = db.execute("SELECT payload, observed, attempted FROM portfolio_source_cache WHERE key=?",
-                         (key,)).fetchone()
-    return (json.loads(row[0]) if row[0] else None, row[1], row[2]) if row else (None, 0, 0)
-
-
-def _write_cache(path, key, value, observed, attempted):
-    with closing(sqlite3.connect(path, timeout=1)) as db, db:
-        db.execute("""
+        db.executemany("""
             INSERT INTO portfolio_source_cache VALUES (?, ?, ?, ?)
             ON CONFLICT(key) DO UPDATE SET payload=excluded.payload,
                 observed=excluded.observed, attempted=excluded.attempted
-        """, (key, json.dumps(value, ensure_ascii=False) if value else None, observed, attempted))
+        """, rows)
 
 
 def _cache_order(value):
     return value.get("timestamp") or value.get("date") or ""
 
 
-def _load(path, key, ttl, fetch, current):
+def _load(path, key, ttl, fetch, current, dirty=None, dirty_lock=None):
     try:
         stored, observed, attempted = _read_cache(path, key)
     except (OSError, ValueError, sqlite3.Error):
@@ -98,21 +145,32 @@ def _load(path, key, ttl, fetch, current):
         stored, observed = value, current
     else:
         value = None
-    try:
-        _write_cache(path, key, stored, observed, current)
-    except (OSError, sqlite3.Error):
-        pass
+    if dirty is not None:
+        key_path = os.path.abspath(str(path))
+        bucket = _ensure_cache(key_path)
+        with _DB_LOCK:
+            bucket["entries"][key] = (stored, observed, current)
+        if dirty_lock is not None:
+            with dirty_lock:
+                dirty[key] = (stored, observed, current)
+        else:
+            dirty[key] = (stored, observed, current)
+    else:
+        try:
+            _write_cache(path, key, stored, observed, current)
+        except (OSError, sqlite3.Error):
+            pass
     return stored, not value
 
 
-def _enqueue(path, key, ttl, fetch, current):
+def _enqueue(path, key, ttl, fetch, current, dirty=None, dirty_lock=None):
     identity = (str(path), key)
     with LOCK:
         future = PENDING.get(identity)
         if future is None:
             if len(PENDING) >= 128:
                 return None
-            future = POOL.submit(_load, path, key, ttl, fetch, current)
+            future = POOL.submit(_load, path, key, ttl, fetch, current, dirty, dirty_lock)
             PENDING[identity] = future
 
     def forget(done):
@@ -293,10 +351,21 @@ def _close_rows(symbol, http_get, now):
             return {"date": rows[-1][0], "rows": rows, "source": "腾讯不复权收盘价"}
     except (OSError, ValueError, TypeError, AttributeError):
         pass
+    srv = sys.modules.get("server")
+    breaker = getattr(srv, "_em_breaker", None)
+    if breaker is not None and breaker.is_open("eastmoney"):
+        return None
     sid = f"{1 if symbol.startswith('sh') else 0}.{symbol[2:]}"
     url = ("https://push2his.eastmoney.com/api/qt/stock/kline/get?"
            f"secid={sid}&klt=101&fqt=0&end=20500101&lmt=64&fields1=f1,f2,f3&fields2=f51,f52,f53")
-    payload = json.loads(http_get(url, referer="https://quote.eastmoney.com/", timeout=3))
+    try:
+        payload = json.loads(http_get(url, referer="https://quote.eastmoney.com/", timeout=3))
+        if breaker is not None:
+            breaker.record_success("eastmoney")
+    except OSError:
+        if breaker is not None:
+            breaker.record_failure("eastmoney", cooldown=60.0)
+        raise
     bars = ((payload.get("data") or {}).get("klines") or [])
     rows = _completed(_rows(((r[0], r[2]) for row in bars if len(r := row.split(",")) >= 3), now), now)
     return {"date": rows[-1][0], "rows": rows, "source": "东方财富不复权收盘价"} if rows else None
@@ -456,9 +525,11 @@ def valuations(holdings, *, get_quotes, http_get, db_path, now=None, special_est
 
     current = now.timestamp()
     jobs = {}
+    dirty = {}
+    dirty_lock = Lock()
 
     def schedule(kind, key, ttl, fn):
-        jobs[kind, key] = _enqueue(db_path, f"{kind}:{key}", ttl, fn, current)
+        jobs[kind, key] = _enqueue(db_path, f"{kind}:{key}", ttl, fn, current, dirty, dirty_lock)
 
     for symbol in sorted(symbols):
         schedule("close", symbol, 30 if time(14, 58) <= now.time() <= time(15, 3) else 180,
@@ -472,6 +543,13 @@ def valuations(holdings, *, get_quotes, http_get, db_path, now=None, special_est
             schedule("estimate", code, 45, lambda c=code: _public_estimate(c, http_get, now))
 
     wait([future for future in jobs.values() if future is not None], timeout=8)
+    with dirty_lock:
+        to_flush = dict(dirty)
+    if to_flush:
+        try:
+            _flush_cache(db_path, to_flush)
+        except (OSError, sqlite3.Error):
+            pass
 
     def resolve(kind, key):
         future = jobs.get((kind, key))

@@ -7,10 +7,13 @@
   美股 / 全球指数 / 其他：雅虎代码加前缀 yf:，如 yf:AAPL、yf:^N225、yf:GC=F
 """
 import calendar
+import gzip
 import json
 import math
+import mimetypes
 import os
 import re
+import socket
 import sys
 import threading
 import time
@@ -21,10 +24,12 @@ from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from concurrent.futures import TimeoutError as FutureTimeout
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 
+import http_pool
+
 # 版本戳：每次发版改这里。顶栏会显示，桌面启动器也用它判断后台跑的是不是旧版本
-VERSION = "0.8.49"
+VERSION = "0.8.50"
 CHANNEL = "next"
-BUILD = "2026-12-07 14:53"
+BUILD = "2026-12-07 15:35"
 
 PORT = int(os.environ.get("BOARD_PORT", "8765"))
 ROOT = os.path.dirname(os.path.abspath(__file__))
@@ -35,6 +40,9 @@ BJ_OFF = 8 * 3600  # 图表分钟线的秒数使用北京时间显示坐标
 
 _cache = {}
 _cache_lock = threading.Lock()
+_inflight = {}
+_swr_refreshing = set()
+_em_breaker = http_pool.CircuitBreaker()
 
 
 def cached(key, ttl, fn):
@@ -43,18 +51,60 @@ def cached(key, ttl, fn):
         hit = _cache.get(key)
         if hit and now - hit[0] < ttl:
             return hit[1]
-    val = fn()
+        gate = _inflight.get(key)
+        if gate is None:
+            gate = threading.RLock()
+            _inflight[key] = gate
+    with gate:
+        now = time.time()
+        with _cache_lock:
+            hit = _cache.get(key)
+            if hit and now - hit[0] < ttl:
+                return hit[1]
+        try:
+            val = fn()
+            with _cache_lock:
+                _cache[key] = (time.time(), val)
+            return val
+        finally:
+            with _cache_lock:
+                if _inflight.get(key) is gate:
+                    del _inflight[key]
+
+
+def _swr_refresh(key, fn):
+    try:
+        val = fn()
+        with _cache_lock:
+            _cache[key] = (time.time(), val)
+    except Exception:  # noqa: BLE001
+        pass
+    finally:
+        with _cache_lock:
+            _swr_refreshing.discard(key)
+
+
+def cached_swr(key, ttl, stale_ttl, fn):
+    now = time.time()
     with _cache_lock:
-        _cache[key] = (now, val)
-    return val
+        hit = _cache.get(key)
+        if hit:
+            age = now - hit[0]
+            if age < ttl:
+                return hit[1]
+            if age < stale_ttl:
+                if key not in _swr_refreshing:
+                    _swr_refreshing.add(key)
+                    try:
+                        POOL.submit(_swr_refresh, key, fn)
+                    except Exception:  # noqa: BLE001
+                        _swr_refreshing.discard(key)
+                return hit[1]
+    return cached(key, ttl, fn)
 
 
 def http_get(url, referer=None, encoding="utf-8", timeout=10):
-    req = urllib.request.Request(url, headers={"User-Agent": UA})
-    if referer:
-        req.add_header("Referer", referer)
-    with urllib.request.urlopen(req, timeout=timeout) as r:
-        return r.read().decode(encoding, errors="replace")
+    return http_pool.get_text(url, referer=referer, encoding=encoding, timeout=timeout, ua=UA)
 
 
 def fnum(x):
@@ -79,9 +129,19 @@ def tencent_quotes(codes):
     out = {}
     if not codes:
         return out
-    for i in range(0, len(codes), 60):
-        batch = codes[i:i + 60]
+    now = time.time()
+    missing = []
+    with _cache_lock:
+        for c in dict.fromkeys(codes):
+            hit = _cache.get(("tq", c))
+            if hit and now - hit[0] < 1.5:
+                out[c] = hit[1]
+            else:
+                missing.append(c)
+    for i in range(0, len(missing), 60):
+        batch = missing[i:i + 60]
         text = http_get("https://qt.gtimg.cn/q=" + ",".join(batch), encoding="gbk")
+        parsed = {}
         for m in re.finditer(r'v_(\w+)="([^"]*)"', text):
             code, body = m.group(1), m.group(2).split("~")
             if len(body) < 35:
@@ -96,7 +156,7 @@ def tencent_quotes(codes):
             except ValueError:
                 timestamp = None
             opened = fnum(body[5])
-            out[code] = {
+            parsed[code] = {
                 "symbol": code,
                 "name": body[1],
                 "price": price,
@@ -118,7 +178,7 @@ def tencent_quotes(codes):
             }
             # 场内基金：腾讯第 77/78/81 项分别是 溢价率%、实时 IOPV（参考净值）、上一交易日单位净值
             if len(body) > 81 and body[61] in ("ETF", "LOF"):
-                q = out[code]
+                q = parsed[code]
                 q["fundType"] = body[61]
                 q["iopv"] = fnum(body[78]) or None
                 q["nav"] = fnum(body[81]) or None
@@ -126,6 +186,12 @@ def tencent_quotes(codes):
                 if prem is None and price and (q["iopv"] or q["nav"]):
                     prem = (price / (q["iopv"] or q["nav"]) - 1) * 100
                 q["premium"] = prem
+        if parsed:
+            ts_now = time.time()
+            with _cache_lock:
+                for k, v in parsed.items():
+                    _cache[("tq", k)] = (ts_now, v)
+            out.update(parsed)
     return out
 
 
@@ -176,7 +242,7 @@ def us_group_reference(symbol, china_day):
 
 
 def yahoo_quote(sym):
-    r = cached(("yq", sym), 5, lambda: yahoo_chart(sym, "1d", "1m", prepost=True))
+    r = cached_swr(("yq", sym), 5, 180, lambda: yahoo_chart(sym, "1d", "1m", prepost=True))
     meta = r["meta"]
     price = meta.get("regularMarketPrice")
     prev = meta.get("previousClose") or meta.get("chartPreviousClose")
@@ -226,6 +292,8 @@ def yahoo_quote(sym):
 
 def em_hk_quotes(codes):
     """港股实时行情（东方财富，比腾讯的 15 分钟延时更及时）。"""
+    if _em_breaker.is_open("eastmoney"):
+        return {}
     sid2code = {}
     for c in codes:
         sids = em_secids(c)
@@ -235,7 +303,7 @@ def em_hk_quotes(codes):
         return {}
     data = em_get("/api/qt/ulist.np/get", {
         "fltt": 2, "secids": ",".join(sid2code),
-        "fields": "f2,f3,f4,f5,f12,f13,f14,f15,f16,f17,f18,f124"}, tries=2)
+        "fields": "f2,f3,f4,f5,f12,f13,f14,f15,f16,f17,f18,f124"}, tries=1)
     out = {}
     for it in (data or {}).get("diff") or []:
         code = sid2code.get(f"{it.get('f13')}.{it.get('f12')}")
@@ -336,15 +404,20 @@ _em_us_market = {}  # AAPL -> 105/106/107，首次查询后缓存
 
 
 def em_get(path, params, tries=2):
+    if _em_breaker.is_open("eastmoney"):
+        raise ConnectionError("东方财富熔断退避中")
     url = "https://push2his.eastmoney.com" + path + "?" + urllib.parse.urlencode(params)
     last = None
     for i in range(tries):
         try:
             d = json.loads(http_get(url, referer=EM_REF, timeout=4))
+            _em_breaker.record_success("eastmoney")
             return d.get("data")
         except Exception as e:  # noqa: BLE001  东财偶发断连，重试
             last = e
-            time.sleep(0.2 * (i + 1))
+            if i + 1 < tries:
+                time.sleep(0.05 * (i + 1))
+    _em_breaker.record_failure("eastmoney", cooldown=60.0)
     raise last
 
 
@@ -423,7 +496,7 @@ def em_kline(symbol, period, end=None):
 
 def fallback_kline(symbol, period):
     errors = []
-    if symbol.startswith(("sh", "sz", "bj")) and not period.startswith("m"):
+    if symbol.startswith(("sh", "sz", "bj", "hk")) and (period == "min" or not period.startswith("m")):
         try:
             return tencent_kline(symbol, period)
         except Exception as e:  # noqa: BLE001
@@ -451,11 +524,22 @@ def yahoo_session_day(ts, meta):
 
 
 def yahoo_spark(symbol):
-    d = yahoo_chart(to_yahoo_symbol(symbol), "1d", "1m")
+    if symbol.startswith("yf:"):
+        ysym = symbol[3:]
+        d = cached_swr(("yq", ysym), 12, 180, lambda: yahoo_chart(ysym, "1d", "1m", prepost=True))
+    else:
+        d = yahoo_chart(to_yahoo_symbol(symbol), "1d", "1m")
     meta = d.get("meta") or {}
     closes = ((d.get("indicators") or {}).get("quote") or [{}])[0].get("close") or []
-    points = sorted({t: p for t, p in zip(d.get("timestamp") or [], closes)
-                     if isinstance(p, (int, float)) and math.isfinite(p)}.items())
+    all_points = sorted({t: p for t, p in zip(d.get("timestamp") or [], closes)
+                         if isinstance(p, (int, float)) and math.isfinite(p)}.items())
+    regular = (meta.get("currentTradingPeriod") or {}).get("regular") or {}
+    reg_start, reg_end = regular.get("start"), regular.get("end")
+    if isinstance(reg_start, (int, float)) and isinstance(reg_end, (int, float)):
+        reg_points = [(t, p) for t, p in all_points if reg_start <= t <= reg_end]
+        points = reg_points or all_points
+    else:
+        points = all_points
     if not points:
         return None
     return spark_points(points, meta.get("previousClose") or meta.get("chartPreviousClose"),
@@ -492,7 +576,7 @@ def spark(symbol):
                 if not today or data["day"] >= today:
                     break
         return latest or yahoo_spark(symbol)
-    return cached(("spark", symbol), 12, build)
+    return cached_swr(("spark", symbol), 15, 300, build)
 
 
 def sparks(symbols):
@@ -512,14 +596,14 @@ def sparks(symbols):
 
 def kline(symbol, period):
     """period: min(分时) / m1 m5 m15 m30 m60（分钟K）/ day / week / month。
-    先请求东方财富；1.5 秒内没回来就同时请求备用源（腾讯 / 雅虎），谁先成功用谁。"""
+    先请求东方财富；0.6 秒内没回来就同时请求备用源（腾讯 / 雅虎），谁先成功用谁。"""
     if period not in EM_KLT and period != "min":
         raise ValueError("不支持的周期: " + period)
-    if not em_secids(symbol):
+    if not em_secids(symbol) or _em_breaker.is_open("eastmoney"):
         return fallback_kline(symbol, period)
     primary = POOL.submit(em_kline, symbol, period)
     try:
-        return primary.result(timeout=1.5)
+        return primary.result(timeout=0.6)
     except FutureTimeout:
         pass
     except Exception:  # noqa: BLE001
@@ -705,7 +789,48 @@ def restart_command():
 
 
 # ---------------- HTTP 服务 ----------------
+_STATIC_CACHE = {}
+_STATIC_LOCK = threading.Lock()
+_MIME = {
+    ".html": "text/html; charset=utf-8",
+    ".css": "text/css; charset=utf-8",
+    ".js": "application/javascript; charset=utf-8",
+    ".json": "application/json; charset=utf-8",
+    ".svg": "image/svg+xml",
+    ".ico": "image/x-icon",
+    ".png": "image/png",
+    ".txt": "text/plain; charset=utf-8",
+}
+_COMPRESSIBLE_EXTS = {".html", ".css", ".js", ".json", ".svg", ".txt"}
+_DEFAULT_TICKER_SYMBOLS = [
+    "sh000001", "sz399001", "sz399006", "sh000300", "hkHSI",
+    "yf:YM=F", "yf:NQ=F", "yf:ES=F", "yf:^N225", "yf:^KS11", "yf:^GDAXI", "yf:^FTSE",
+    "yf:GC=F", "yf:CL=F", "yf:CNH=X", "yf:BTC-USD",
+]
+
+
+def _get_static_entry(abs_path):
+    st = os.stat(abs_path)
+    sig = (st.st_mtime_ns, st.st_size)
+    with _STATIC_LOCK:
+        hit = _STATIC_CACHE.get(abs_path)
+        if hit and hit[0] == sig:
+            return hit
+    with open(abs_path, "rb") as f:
+        raw = f.read()
+    ext = os.path.splitext(abs_path)[1].lower()
+    ctype = _MIME.get(ext) or mimetypes.guess_type(abs_path)[0] or "application/octet-stream"
+    etag = f'"{st.st_size:x}-{st.st_mtime_ns:x}"'
+    gz = gzip.compress(raw, compresslevel=6) if ext in _COMPRESSIBLE_EXTS and len(raw) >= 256 else None
+    entry = (sig, etag, ctype, raw, gz)
+    with _STATIC_LOCK:
+        _STATIC_CACHE[abs_path] = entry
+    return entry
+
+
 class Handler(SimpleHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+
     def __init__(self, *a, **kw):
         super().__init__(*a, directory=os.path.join(ROOT, "static"), **kw)
 
@@ -714,17 +839,72 @@ class Handler(SimpleHTTPRequestHandler):
 
     def send_json(self, obj, code=200):
         body = json.dumps(obj, ensure_ascii=False).encode()
+        use_gzip = (
+            len(body) >= 1024
+            and "gzip" in (self.headers.get("Accept-Encoding") or "").lower()
+        )
+        if use_gzip:
+            body = gzip.compress(body, compresslevel=5)
         self.send_response(code)
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Cache-Control", "no-store")
+        if use_gzip:
+            self.send_header("Content-Encoding", "gzip")
+            self.send_header("Vary", "Accept-Encoding")
         self.send_header("Content-Length", str(len(body)))
+        self._cache_control_sent = True
         self.end_headers()
         self.wfile.write(body)
 
+    def _serve_static(self, rel_path):
+        static_root = os.path.abspath(os.path.join(ROOT, "static"))
+        clean = urllib.parse.unquote(rel_path).lstrip("/")
+        abs_path = os.path.abspath(os.path.join(static_root, clean))
+        try:
+            if os.path.commonpath([static_root, abs_path]) != static_root or not os.path.isfile(abs_path):
+                return self.send_error(404)
+            _, etag, ctype, raw, gz = _get_static_entry(abs_path)
+        except OSError:
+            return self.send_error(404)
+
+        cache_ctrl = (
+            "public, max-age=31536000, immutable"
+            if os.path.basename(abs_path) == "klinecharts-9.8.12.js"
+            else "no-cache"
+        )
+        inm = self.headers.get("If-None-Match") or ""
+        if inm and (inm.strip() == etag or etag in [x.strip() for x in inm.split(",")]):
+            self.send_response(304)
+            self.send_header("ETag", etag)
+            self.send_header("Cache-Control", cache_ctrl)
+            self.send_header("Content-Length", "0")
+            self._cache_control_sent = True
+            self.end_headers()
+            return
+
+        use_gzip = (
+            gz is not None
+            and len(gz) < len(raw)
+            and "gzip" in (self.headers.get("Accept-Encoding") or "").lower()
+        )
+        payload = gz if use_gzip else raw
+        self.send_response(200)
+        self.send_header("Content-Type", ctype)
+        self.send_header("ETag", etag)
+        self.send_header("Cache-Control", cache_ctrl)
+        if use_gzip:
+            self.send_header("Content-Encoding", "gzip")
+            self.send_header("Vary", "Accept-Encoding")
+        self.send_header("Content-Length", str(len(payload)))
+        self._cache_control_sent = True
+        self.end_headers()
+        self.wfile.write(payload)
+
     def end_headers(self):
         # 静态文件不让 WebView 缓存，更新后重开即生效
-        if not self.path.startswith("/api/"):
+        if not self.path.startswith("/api/") and not getattr(self, "_cache_control_sent", False):
             self.send_header("Cache-Control", "no-cache")
+        self._cache_control_sent = False
         super().end_headers()
 
     def do_POST(self):
@@ -758,8 +938,7 @@ class Handler(SimpleHTTPRequestHandler):
         if u.path == "/api/portfolio" or u.path.startswith("/api/portfolio/"):
             return self.handle_portfolio(u.path)
         if u.path in ("/portfolio", "/portfolio/"):
-            self.path = "/portfolio/index.html"
-            return super().do_GET()
+            return self._serve_static("/portfolio/index.html")
         if u.path == "/api/version":
             return self.send_json({"version": VERSION, "build": BUILD, "channel": CHANNEL, "pid": os.getpid()})
         if u.path == "/api/update/check":
@@ -836,9 +1015,7 @@ class Handler(SimpleHTTPRequestHandler):
                 return self.send_json(search(qs.get("q", [""])[0]))
         except Exception as e:  # noqa: BLE001
             return self.send_json({"error": str(e)}, 502)
-        if u.path == "/":
-            self.path = "/index.html"
-        return super().do_GET()
+        return self._serve_static("/index.html" if u.path == "/" else u.path)
 
     def handle_portfolio(self, path, *, write=False):
         host = self.headers.get("Host")
@@ -871,8 +1048,54 @@ class Handler(SimpleHTTPRequestHandler):
             return self.send_json({"error": f"持仓驾驶舱请求失败 · {type(exc).__name__}: {exc}"}, 503)
 
 
+def port_free(host, port):
+    s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    try:
+        if hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
+            s.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        s.bind((host, port))
+        return True
+    except OSError:
+        return False
+    finally:
+        s.close()
+
+
+def _startup_warmup():
+    try:
+        POOL.submit(get_quotes, _DEFAULT_TICKER_SYMBOLS)
+    except Exception:  # noqa: BLE001
+        pass
+    if ecocal is not None:
+        try:
+            POOL.submit(ecocal.handle, {})
+        except Exception:  # noqa: BLE001
+            pass
+    if news is not None:
+        try:
+            POOL.submit(news.handle, {})
+        except Exception:  # noqa: BLE001
+            pass
+    db_path = os.path.join(os.environ.get("APPDATA") or os.path.expanduser("~/.config"),
+                           "TradingBoard", "portfolio.sqlite3")
+    if os.path.isfile(db_path):
+        def _warm_portfolio():
+            try:
+                import portfolio_api
+                portfolio_api.read("/api/portfolio/snapshot",
+                                   get_quotes=get_quotes, http_get=http_get, yahoo_chart=yahoo_chart)
+            except Exception:  # noqa: BLE001
+                pass
+        try:
+            POOL.submit(_warm_portfolio)
+        except Exception:  # noqa: BLE001
+            pass
+
+
 def take_over_port():
     """端口上如果是别的版本的看板，请它退出（更新后重启、或用户重复打开时）。"""
+    if port_free("127.0.0.1", PORT):
+        return
     try:
         with urllib.request.urlopen(f"http://127.0.0.1:{PORT}/api/version", timeout=1) as r:
             v = json.loads(r.read().decode("utf-8")).get("version")
@@ -893,9 +1116,12 @@ def take_over_port():
             return
 
 
-def main():
+def main(ready_event=None):
     take_over_port()
     srv = ThreadingHTTPServer(("127.0.0.1", PORT), Handler)
+    if ready_event is not None:
+        ready_event.set()
+    threading.Thread(target=_startup_warmup, daemon=True, name="board-warmup").start()
     url = f"http://127.0.0.1:{PORT}"
     print(f"交易看板 v{VERSION}（{BUILD}）已启动：{url}  （Ctrl+C 退出）")
     if "--no-browser" not in sys.argv:

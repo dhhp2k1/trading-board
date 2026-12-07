@@ -33,7 +33,7 @@ FUTURES = {"FNGZ26.NYB": 391_340_291.46 / REPORT_NAV,
            SOX_CONTRACT: 858_018_064.50 / REPORT_NAV}
 FX = {"USD": "CNY=X", "KRW": "KRWCNY=X", "TWD": "TWDCNY=X"}
 RFC3339 = re.compile(r"(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.(\d{1,9}))?(Z|[+-]\d{2}:\d{2})")
-POOL = ThreadPoolExecutor(max_workers=6, thread_name_prefix="portfolio-qdii")
+POOL = ThreadPoolExecutor(max_workers=16, thread_name_prefix="portfolio-qdii")
 REFRESH = ThreadPoolExecutor(max_workers=1, thread_name_prefix="portfolio-qdii-refresh")
 LOCK = Lock()
 ESTIMATE_CODES = {"018147", "539002"}
@@ -258,21 +258,25 @@ def estimate(code, confirmed, now, *, chart, clock=None):
         current = monotonic()
         _latest = {
             date_key: value for date_key, value in _latest.items()
-            if current - value[0] < 30
+            if current - value[0] < 600
         }
         last = _latest.get(key)
-        if last:
+        if last and current - last[0] < 30:
             return _rebase(last[1], confirmed)
         pending = _pending.get(key)
-        if pending is None:
+        created = pending is None
+        if created:
             refresh_clock = clock if clock is not None else lambda: datetime.now(now.tzinfo)
             pending = (confirmed, REFRESH.submit(
                 _estimate, confirmed, now, chart, overnight_quotes, clock=refresh_clock
             ))
             _pending[key] = pending
         task = pending[1]
+        if last:
+            return _rebase(last[1], confirmed)
     try:
-        return _rebase(task.result(timeout=0.5), confirmed)
+        if created or task.done():
+            return _rebase(task.result(timeout=0.5 if created else 0), confirmed)
     except (TimeoutError, OSError, ValueError, TypeError, AttributeError, KeyError):
         pass
     return {"partial": True, "reportDate": REPORT_DATE, "reportUrl": REPORT_URL,

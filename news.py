@@ -34,10 +34,13 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from email.utils import parsedate_to_datetime
 
+import http_pool
+
 UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) TradingBoard/1.0"
 _POOL = ThreadPoolExecutor(max_workers=8)
 _cache = {}
 _lock = threading.Lock()
+_refreshing = set()
 _received = OrderedDict()
 _BJ = timezone(timedelta(hours=8))
 
@@ -52,29 +55,13 @@ _HOT_RE = re.compile("|".join(re.escape(w) for w in HOT_WORDS), re.I)
 
 
 def _get(url, timeout=8, referer=None):
-    req = urllib.request.Request(url, headers={"User-Agent": UA, "Accept": "*/*"})
-    if referer:
-        req.add_header("Referer", referer)
-    with urllib.request.urlopen(req, timeout=timeout) as r:
-        raw = r.read()
-    return raw.decode("utf-8", errors="replace")
+    return http_pool.get_text(url, referer=referer, timeout=timeout, ua=UA, headers={"Accept": "*/*"})
 
 
-def _cached(key, ttl, fn):
+def _store_cached(key, val):
     now = time.time()
     with _lock:
-        hit = _cache.get(key)
-        if hit and now - hit[0] < ttl:
-            return hit[1]
-    try:
-        val = fn()
-    except Exception:
-        # 失败时若有旧数据就先用旧的（最多 10 分钟），避免面板一闪而空
-        if hit and now - hit[0] < 600:
-            return hit[1]
-        raise
-    with _lock:
-        received = int(time.time())
+        received = int(now)
         for item in val:
             item_id = (item["src"], item["id"])
             item["received"] = _received.setdefault(item_id, received)
@@ -82,6 +69,43 @@ def _cached(key, ttl, fn):
         while len(_received) > 10000:
             _received.popitem(last=False)
         _cache[key] = (now, val)
+
+
+def _refresh_cached(key, fn):
+    try:
+        val = fn()
+        _store_cached(key, val)
+    except Exception:  # noqa: BLE001
+        pass
+    finally:
+        with _lock:
+            _refreshing.discard(key)
+
+
+def _cached(key, ttl, fn):
+    now = time.time()
+    with _lock:
+        hit = _cache.get(key)
+        if hit:
+            age = now - hit[0]
+            if age < ttl:
+                return hit[1]
+            if age < 600:
+                if key not in _refreshing:
+                    _refreshing.add(key)
+                    try:
+                        _POOL.submit(_refresh_cached, key, fn)
+                    except Exception:  # noqa: BLE001
+                        _refreshing.discard(key)
+                return hit[1]
+    try:
+        val = fn()
+    except Exception:
+        # 失败时若有旧数据就先用旧的（最多 10 分钟），避免面板一闪而空
+        if hit and now - hit[0] < 600:
+            return hit[1]
+        raise
+    _store_cached(key, val)
     return val
 
 
@@ -206,11 +230,13 @@ JIN10_HEADERS = {"x-app-id": "bVBF4FyRTn5NJF5n", "x-version": "1.0.0"}
 
 
 def fetch_jin10():
-    req = urllib.request.Request("https://flash-api.jin10.com/get_flash_list?channel=-8200&vip=1",
-                                 headers={"User-Agent": UA, "Referer": "https://www.jin10.com/",
-                                          **JIN10_HEADERS})
-    with urllib.request.urlopen(req, timeout=8) as r:
-        d = json.loads(r.read().decode("utf-8", errors="replace"))
+    d = json.loads(http_pool.get_text(
+        "https://flash-api.jin10.com/get_flash_list?channel=-8200&vip=1",
+        referer="https://www.jin10.com/",
+        timeout=8,
+        ua=UA,
+        headers=JIN10_HEADERS,
+    ))
     out = []
     for it in d.get("data") or []:
         data = it.get("data") or {}
@@ -732,7 +758,7 @@ def _warmup():
 
 
 if __name__ != "__main__":
-    _t = threading.Timer(0.5, _warmup)
+    _t = threading.Timer(0.05, _warmup)
     _t.daemon = True
     _t.start()
 

@@ -329,6 +329,16 @@ def save_json(path, data):
 
 # ---------------- 本地服务端 ----------------
 def port_open():
+    probe = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    try:
+        if hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
+            probe.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        probe.bind((HOST, PORT))
+        return False
+    except OSError:
+        pass
+    finally:
+        probe.close()
     try:
         with socket.create_connection((HOST, PORT), timeout=0.3):
             return True
@@ -417,18 +427,24 @@ def start_server():
     if getattr(sys, "frozen", False):
         server.ROOT = sys._MEIPASS  # PyInstaller 单文件：static/ 被解压到这里
 
+    ready = threading.Event()
+    failed = threading.Event()
+
     def run():
         try:
-            server.main()
+            server.main(ready_event=ready)
         except Exception:  # noqa: BLE001
             log("server crashed:\n" + traceback.format_exc())
+            failed.set()
 
     threading.Thread(target=run, name="board-server", daemon=True).start()
     deadline = time.monotonic() + 5
-    while time.monotonic() < deadline:
-        if running_version() == server.VERSION:
+    while not failed.is_set():
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            break
+        if ready.wait(timeout=min(0.1, remaining)):
             return True
-        time.sleep(0.05)
     alert("本地服务端没能启动，详情见 " + log_path())
     return False
 

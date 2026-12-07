@@ -553,6 +553,7 @@
     holdings.setAttribute("aria-pressed", String(showHoldings));
     if (!showHoldings) showOverview(false);
     if (showHoldings) {
+      ensureCockpitLoaded();
       window.board?.setHoldingSymbols?.(positions.filter((p) => p.channel === "场内").map(listedSymbol).filter(Boolean));
       renderPositions();
       scroll.scrollTop = scrollTop;
@@ -687,6 +688,7 @@
     else restoreSelection();
   });
   all.addEventListener("click", () => {
+    ensureCockpitLoaded();
     const show = overview.hidden;
     showOverview(show);
     if (!show) restoreSelection();
@@ -792,10 +794,17 @@
       renderPositions(true);
     });
   }
-  const color = document.body.classList.contains("greenUp") ? "intl" : "cn";
-  frame.src = "/portfolio?embed=1&theme=dark&color=" + color
-    + (privacy === null ? "" : "&privacy=" + (privacy ? "1" : "0"));
+  let cockpitLoaded = false;
+  function ensureCockpitLoaded() {
+    if (cockpitLoaded) return;
+    cockpitLoaded = true;
+    const color = document.body.classList.contains("greenUp") ? "intl" : "cn";
+    frame.src = "/portfolio?embed=1&theme=dark&color=" + color
+      + (privacy === null ? "" : "&privacy=" + (privacy ? "1" : "0"));
+  }
   message(status, "正在读取持仓…");
   modes.hidden = false;
   if (preferredHoldings && !document.body.classList.contains("mini")) setMode(true);
+  else if (requestedHoldingId && !document.body.classList.contains("mini")) ensureCockpitLoaded();
+  else setTimeout(ensureCockpitLoaded, 1200);
 })();

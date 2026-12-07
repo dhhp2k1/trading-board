@@ -5,6 +5,7 @@
   if (!root) return;
 
   const LS = "board.news.v1";
+  const LS_CACHE = "board.cache.news.v1";
   const SRC_CODE = { cls: "CLS", jin10: "JIN10", wscn: "WSCN", sina: "SINA", mw: "MKTW", wsj: "WSJ", em: "EM", yahoo: "YHOO" };
   const prefs = Object.assign(
     { tab: "flash", off: [], hotOnly: false, wide: false, q: "", tr: true },
@@ -17,6 +18,15 @@
   const opened = new Set(), bodyZh = new Map(), bodyBusy = new Set();
   const isEnglish = (t) => !!t && !/[\u4e00-\u9fff]/.test(t) && (t.match(/[A-Za-z]/g) || []).length >= 6;
   let seen = new Set(), firstLoad = true, stockLoading = false, unread = 0, lastOk = 0;
+  try {
+    const cached = JSON.parse(localStorage.getItem(LS_CACHE));
+    if (cached && Array.isArray(cached.items) && cached.items.length && Date.now() - (cached.ts || 0) < 7 * 86400 * 1000) {
+      flash = cached.items;
+      available = cached.available || available;
+      for (const it of flash) seen.add(it.id);
+      firstLoad = false;
+    }
+  } catch {}
 
   root.innerHTML = `
     <div class="ph nw-head">
@@ -207,6 +217,9 @@
       if (fresh && (prefs.tab !== "flash" || list.scrollTop > 40)) unread += fresh;
       if (fresh) notifyHot(j.items.filter((i) => i._new && i.level >= 2));
       lastOk = Date.now(); firstLoad = false;
+      try {
+        localStorage.setItem(LS_CACHE, JSON.stringify({ ts: lastOk, available, items: flash.slice(0, 60) }));
+      } catch {}
     } catch (e) {
       sources = [{ id: "server", ok: false, error: String(e.message || e) }];
     }

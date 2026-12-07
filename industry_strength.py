@@ -23,6 +23,8 @@ import time
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
+import http_pool
+
 CLASSIFICATION = "申万二级"
 SW_BASE = "https://www.swsresearch.com/institute-sw/api/index_publish/"
 SW_SITE = "https://www.swsresearch.com/institute_sw/allIndex/releasedIndex"
@@ -33,6 +35,8 @@ SOURCE = "申万宏源研究（行业指数及成分） · 腾讯（个股行情
 _cache = {}
 _lock = threading.Lock()
 _flights = {}
+_swr_refreshing = set()
+_swr_pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix="industry-swr")
 
 
 @lru_cache(maxsize=1)
@@ -43,9 +47,8 @@ def _tls():
 
 
 def _official(path, **params):
-    request = Request(SW_BASE + path + "/?" + urlencode(params), headers={"User-Agent": "Mozilla/5.0"})
-    with urlopen(request, timeout=8, context=_tls()) as response:
-        return json.load(response)["data"]
+    url = SW_BASE + path + "/?" + urlencode(params)
+    return json.loads(http_pool.get_text(url, timeout=8, ua="Mozilla/5.0", ssl_context=_tls()))["data"]
 
 
 def _stock_symbol(code):
@@ -200,14 +203,36 @@ def _snapshot(industry, now, quote_loader):
     return day, quotes.get(day, {}), indices.get(day, (None, None, [])), failures == 2
 
 
+def _refresh_snapshot(key, industry, now, quote_loader):
+    try:
+        result = _snapshot(industry, now, quote_loader)
+        with _lock:
+            _cache[key] = (time.monotonic(), result)
+    except Exception:  # noqa: BLE001
+        pass
+    finally:
+        with _lock:
+            _swr_refreshing.discard(key)
+
+
 def _cached_snapshot(industry, now, quote_loader):
     minute = now.hour * 60 + now.minute
     # 开盘与切换下午时丢弃上一个时段的快照。
     key = (industry["code"], now.date(), 2 if minute >= 780 else int(minute >= 570))
     with _lock:
         hit = _cache.get(key)
-        if hit and time.monotonic() - hit[0] < 20:
-            return hit[1]
+        if hit:
+            age = time.monotonic() - hit[0]
+            if age < 20:
+                return hit[1]
+            if age < 300:
+                if key not in _swr_refreshing:
+                    _swr_refreshing.add(key)
+                    try:
+                        _swr_pool.submit(_refresh_snapshot, key, industry, now, quote_loader)
+                    except Exception:  # noqa: BLE001
+                        _swr_refreshing.discard(key)
+                return hit[1]
         gate = _flights.setdefault(key, threading.Lock())
     with gate:
         with _lock:
@@ -217,7 +242,7 @@ def _cached_snapshot(industry, now, quote_loader):
         result = _snapshot(industry, now, quote_loader)
         with _lock:
             for stale in list(_cache):
-                if time.monotonic() - _cache[stale][0] >= 20 and stale not in _flights:
+                if time.monotonic() - _cache[stale][0] >= 300 and stale not in _flights:
                     del _cache[stale]
             _cache[key] = (time.monotonic(), result)
             _flights.pop(key, None)

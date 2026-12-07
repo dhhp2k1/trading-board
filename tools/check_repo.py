@@ -20,6 +20,7 @@ SERVER_STDLIB_MODULES = (
     "ecocal.py",
     "etf_decomposition.py",
     "etf_peers.py",
+    "http_pool.py",
     "industry_strength.py",
     "news.py",
     "portfolio_api.py",

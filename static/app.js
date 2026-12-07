@@ -27,6 +27,32 @@ let watchQuoteRequest = 0;
 let watchQuoteCompleted = 0;
 let watchQuoteSnapshot = null;
 
+const LS_QUOTES_KEY = "board.cache.quotes.v1";
+const LS_SPARKS_KEY = "board.cache.sparks.v1";
+const CACHE_MAX_AGE_MS = 7 * 86400 * 1000;
+let quotesSaveTimer = null;
+
+function hydrateQuotesCache() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(LS_QUOTES_KEY));
+    if (!raw || !raw.ts || Date.now() - raw.ts > CACHE_MAX_AGE_MS || typeof raw.quotes !== "object") return;
+    Object.assign(quotes, raw.quotes);
+  } catch {}
+}
+function flushQuotesCache() {
+  if (quotesSaveTimer) { clearTimeout(quotesSaveTimer); quotesSaveTimer = null; }
+  try {
+    const keep = {};
+    for (const s of allSymbols()) if (quotes[s] && !quotes[s].error) keep[s] = quotes[s];
+    localStorage.setItem(LS_QUOTES_KEY, JSON.stringify({ ts: Date.now(), quotes: keep }));
+  } catch {}
+}
+function scheduleSaveQuotes() {
+  if (quotesSaveTimer) return;
+  quotesSaveTimer = setTimeout(() => { quotesSaveTimer = null; flushQuotesCache(); }, 5000);
+}
+try { window.addEventListener("pagehide", flushQuotesCache); } catch {}
+
 function load() {
   try { return Object.assign(structuredClone(DEFAULT_STATE), JSON.parse(localStorage.getItem(LS_KEY))); }
   catch { return structuredClone(DEFAULT_STATE); }
@@ -99,6 +125,8 @@ const displayDate = (s) => String(s ?? "").replace(/^(\d{4})[-/](\d{2})[-/](\d{2
 
 /* ---------- 行情刷新 ---------- */
 let holdingSymbols = [];
+let refreshInflight = null;
+let refreshInflightKey = "";
 function ovList() { return ((state.ovMap || {})[state.selected]) || []; }
 function allSymbols() {
   const set = new Set(tickerItems().map((t) => t[0]));
@@ -109,39 +137,52 @@ function allSymbols() {
   return [...set];
 }
 
-async function refresh() {
+function refresh() {
+  const syms = allSymbols();
+  const key = syms.join(",");
+  if (refreshInflight && refreshInflightKey === key) return refreshInflight;
   const request = ++watchQuoteRequest;
   const group = state.group;
-  try {
-    const syms = allSymbols();
-    const r = await fetch("/api/quotes?s=" + encodeURIComponent(syms.join(",")));
-    const data = await r.json();
-    const prev = quotes;
-    if (request > watchQuoteCompleted) {
-      watchQuoteCompleted = request;
-      watchQuoteSnapshot = r.ok ? { group, quotes: data } : null;
+  const run = (async () => {
+    try {
+      const r = await fetch("/api/quotes?s=" + encodeURIComponent(key));
+      const data = await r.json();
+      const prev = quotes;
+      if (request > watchQuoteCompleted) {
+        watchQuoteCompleted = request;
+        watchQuoteSnapshot = r.ok ? { group, quotes: data } : null;
+      }
+      quotes = Object.assign({}, quotes, data);
+      renderTicker();
+      renderWatch(prev);
+      window.dispatchEvent(new CustomEvent("board:quotes"));
+      renderDetail();
+      patchLastBar();
+      if (ovList().length) renderOvChips();
+      scheduleSaveQuotes();
+      $("#status").textContent = "已更新 " + new Date().toLocaleTimeString("zh-CN", { hour12: false }) + " · 报价：腾讯（A股/港股）、雅虎（美股/全球） · K线：东方财富，失败时回退腾讯/雅虎";
+    } catch (e) {
+      if (request > watchQuoteCompleted) {
+        watchQuoteCompleted = request;
+        watchQuoteSnapshot = null;
+        notifyGroupBrief(state.groups[state.group] || []);
+      }
+      $("#status").textContent = "刷新失败：" + e;
+    } finally {
+      if (refreshInflight === run) {
+        refreshInflight = null;
+        refreshInflightKey = "";
+      }
     }
-    quotes = Object.assign({}, quotes, data);
-    renderTicker();
-    renderWatch(prev);
-    window.dispatchEvent(new CustomEvent("board:quotes"));
-    renderDetail();
-    patchLastBar();
-    if (ovList().length) renderOvChips();
-    $("#status").textContent = "已更新 " + new Date().toLocaleTimeString("zh-CN", { hour12: false }) + " · 报价：腾讯（A股/港股）、雅虎（美股/全球） · K线：东方财富，失败时回退腾讯/雅虎";
-  } catch (e) {
-    if (request > watchQuoteCompleted) {
-      watchQuoteCompleted = request;
-      watchQuoteSnapshot = null;
-      notifyGroupBrief(state.groups[state.group] || []);
-    }
-    $("#status").textContent = "刷新失败：" + e;
-  }
+  })();
+  refreshInflight = run;
+  refreshInflightKey = key;
+  return run;
 }
 
 function startTimer() {
   clearInterval(timer);
-  timer = setInterval(() => { if (!document.hidden) refresh(); }, state.interval);
+  timer = setInterval(() => { if (!document.hidden && !refreshInflight) refresh(); }, state.interval);
 }
 
 /* ---------- 美股时段判断：常规时段外，美股指数自动换成股指期货（夜盘） ---------- */
@@ -333,6 +374,21 @@ function rangeBar(q) {
 /* 自选分时：开盘换日或首批分钟线缺失时加快重试。 */
 const sparkData = {}, sparkAt = {};
 let sparkLoading = false;
+function hydrateSparksCache() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(LS_SPARKS_KEY));
+    if (!raw || !raw.ts || Date.now() - raw.ts > CACHE_MAX_AGE_MS || typeof raw.sparks !== "object") return;
+    Object.assign(sparkData, raw.sparks);
+  } catch {}
+}
+function saveSparksCache() {
+  try {
+    const keep = {};
+    for (const s of allSymbols()) if (sparkData[s]?.pts?.length) keep[s] = sparkData[s];
+    localStorage.setItem(LS_SPARKS_KEY, JSON.stringify({ ts: Date.now(), sparks: keep }));
+  } catch {}
+}
+hydrateSparksCache();
 function needSparks(list) {
   if (sparkLoading || (!look().spark && look().view !== "heat")) return;
   const now = Date.now();
@@ -343,7 +399,8 @@ function needSparks(list) {
   });
   if (!want.length) return;
   sparkLoading = true;
-  setTimeout(() => loadSparks(want), 200);
+  const hasWarm = want.some(({ s }) => sparkData[s]?.pts?.length);
+  setTimeout(() => loadSparks(want), hasWarm ? 400 : 250);
 }
 async function loadSparks(want) {
   for (let i = 0; i < want.length; i += 20) {
@@ -363,6 +420,7 @@ async function loadSparks(want) {
     if (i + 20 < want.length) renderWatch();
   }
   sparkLoading = false;
+  saveSparksCache();
   renderWatch();
   if (document.body.classList.contains("terminal-holdings") && !MINI && look().spark && holdingSymbols.length) {
     needSparks(holdingSymbols);
@@ -817,12 +875,44 @@ const inflight = new Map();            // key -> Promise
 const kkey = (s, p) => s + "|" + p;
 const isIntraday = (p) => p === "min" || p.startsWith("m");
 const maxAge = (p) => (isIntraday(p) ? 10000 : 60000);
+const LS_KLINE_KEY = "board.cache.kline.v1";
+
+function hydrateKlineCache() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(LS_KLINE_KEY));
+    if (!raw || !raw.ts || Date.now() - raw.ts > 7 * 86400 * 1000 || typeof raw.items !== "object") return;
+    for (const [k, d] of Object.entries(raw.items)) {
+      if (d?.bars?.length) klineCache.set(k, { d, at: 0 });
+    }
+  } catch {}
+}
+function saveKlineCache(s, p, d) {
+  try {
+    if (typeof state === "undefined" || s !== state.selected || !d?.bars?.length) return;
+    const prev = (() => {
+      try { return JSON.parse(localStorage.getItem(LS_KLINE_KEY))?.items || {}; } catch { return {}; }
+    })();
+    const slim = { ...d, bars: d.bars.slice(-400) };
+    const next = {};
+    const curKey = kkey(s, p);
+    const dayKey = kkey(s, "day");
+    if (p !== "day" && prev[dayKey]) next[dayKey] = prev[dayKey];
+    next[curKey] = slim;
+    let encoded = JSON.stringify({ ts: Date.now(), items: next });
+    if (encoded.length > 150000) encoded = JSON.stringify({ ts: Date.now(), items: { [curKey]: slim } });
+    if (encoded.length <= 150000) localStorage.setItem(LS_KLINE_KEY, encoded);
+  } catch {}
+}
+hydrateKlineCache();
 
 function fetchKline(s, p) {
   const k = kkey(s, p);
   if (inflight.has(k)) return inflight.get(k);
   const pr = fetch(`/api/kline?s=${encodeURIComponent(s)}&p=${p}`).then((r) => r.json()).then((d) => {
-    if (d && d.bars && d.bars.length && !d.error) klineCache.set(k, { d, at: Date.now() });
+    if (d && d.bars && d.bars.length && !d.error) {
+      klineCache.set(k, { d, at: Date.now() });
+      saveKlineCache(s, p, d);
+    }
     return d;
   }).finally(() => inflight.delete(k));
   inflight.set(k, pr);
@@ -1038,13 +1128,13 @@ let prefetchTimer;
 function prefetch(s) {
   clearTimeout(prefetchTimer);
   prefetchTimer = setTimeout(() => {
-    ["min", "m5", "day", "m15", "m1", "m30", "m60", "week"].forEach((p, i) => {
+    ["min", "day", "m5", "m15", "m60", "week", "m1", "m30"].forEach((p, i) => {
       const hit = klineCache.get(kkey(s, p));
       if (!hit || Date.now() - hit.at > maxAge(p)) setTimeout(() => {
         if (state.selected === s && state.period !== p) fetchKline(s, p).catch(() => {});
-      }, i * 300);
+      }, i * 450);
     });
-  }, 800);
+  }, 2000);
 }
 
 /* 图例：十字光标所在 K 线的开高低收，不在图上时显示最后一根 */
@@ -1311,11 +1401,11 @@ function renderClocks() {
 setInterval(renderClocks, 1000); renderClocks();
 
 /* ---------- 选中 / 详情 ---------- */
-function select(s, fromEvent = false) {
+function select(s, fromEvent = false, opts = {}) {
   if (!fromEvent) clearChartEvent();
   state.selected = s; save();
   renderWatch(); renderDetail(); renderOvChips(); loadChart(true);
-  if (!quotes[s]) refresh();
+  if (!quotes[s] && !opts.skipRefresh) refresh();
   // 供资讯面板 / Agent 等模块订阅：当前选中的标的变化
   const q = quotes[s] || {};
   window.dispatchEvent(new CustomEvent("board:select", { detail: { symbol: s, name: q.name || displayCode(s), code: displayCode(s) } }));
@@ -1641,9 +1731,10 @@ async function doUpdate() {
 }
 
 /* ---------- 启动 ---------- */
+hydrateQuotesCache();
 setSeg("#periods", "p", state.period); setSeg("#ctypes", "t", state.ctype);
 renderTabs(); renderTicker(); renderWatch();
-select(state.selected);
+select(state.selected, false, { skipRefresh: true });
 refresh(); startTimer();
 
 /* ---------- 右键菜单 ---------- */

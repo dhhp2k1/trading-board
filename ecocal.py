@@ -18,29 +18,88 @@ event: {id, ts(秒，全天事件为 null), date("YYYY-MM-DD"，全天事件用)
 """
 import datetime as dt
 import json
+import os
 import re
 import threading
 import time
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 
+import http_pool
+
 UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0 Safari/537.36"
-_POOL = ThreadPoolExecutor(max_workers=8, thread_name_prefix="ecocal")
+_POOL = ThreadPoolExecutor(max_workers=16, thread_name_prefix="ecocal")
 _cache = {}
+_resp_cache = {}
+_resp_refreshing = set()
 _lock = threading.Lock()
+_breaker = http_pool.CircuitBreaker()
+_DATA_DIR = os.path.join(os.environ.get("APPDATA") or os.path.expanduser("~"), "TradingBoard")
+_DISK_CACHE_PATH = os.path.join(_DATA_DIR, "ecocal_cache.json")
+_disk_loaded = False
+_save_lock = threading.Lock()
+_disk_dirty = False
 BJ = dt.timezone(dt.timedelta(hours=8))
 UTC = dt.timezone.utc
 
 
 def _get(url, timeout=8, headers=None):
-    h = {"User-Agent": UA, "Accept": "application/json, text/plain, */*", "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8"}
-    h.update(headers or {})
-    req = urllib.request.Request(url, headers=h)
-    with urllib.request.urlopen(req, timeout=timeout) as r:
-        return r.read().decode("utf-8", errors="replace")
+    h = {"Accept": "application/json, text/plain, */*", "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8"}
+    if headers:
+        h.update(headers)
+    return http_pool.get_text(url, timeout=timeout, ua=UA, headers=h)
+
+
+def _load_disk_cache():
+    global _disk_loaded
+    if _disk_loaded:
+        return
+    with _lock:
+        if _disk_loaded:
+            return
+        _disk_loaded = True
+        try:
+            with open(_DISK_CACHE_PATH, encoding="utf-8") as f:
+                raw = json.load(f)
+        except (OSError, ValueError):
+            return
+        now = time.time()
+        for k_str, entry in (raw if isinstance(raw, dict) else {}).items():
+            if not isinstance(entry, dict) or "|" not in k_str:
+                continue
+            ts, val = entry.get("ts"), entry.get("val")
+            if isinstance(ts, (int, float)) and isinstance(val, list) and now - ts < 6 * 3600:
+                key = tuple(k_str.split("|", 1))
+                _cache.setdefault(key, (ts, val))
+
+
+def _save_disk_cache():
+    global _disk_dirty
+    with _save_lock:
+        with _lock:
+            if not _disk_dirty:
+                return
+            _disk_dirty = False
+            now = time.time()
+            payload = {
+                f"{k[0]}|{k[1]}": {"ts": ts, "val": val}
+                for k, (ts, val) in _cache.items()
+                if isinstance(k, tuple) and len(k) == 2 and k[0] in ("jin10", "nasdaq", "ff")
+                and now - ts < 6 * 3600
+            }
+        try:
+            os.makedirs(_DATA_DIR, exist_ok=True)
+            tmp = _DISK_CACHE_PATH + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump(payload, f, ensure_ascii=False)
+            os.replace(tmp, _DISK_CACHE_PATH)
+        except OSError:
+            pass
 
 
 def _cached(key, ttl, fn, force=False):
+    global _disk_dirty
+    _load_disk_cache()
     now = time.time()
     with _lock:
         hit = _cache.get(key)
@@ -54,6 +113,11 @@ def _cached(key, ttl, fn, force=False):
         raise
     with _lock:
         _cache[key] = (now, val)
+        _disk_dirty = True
+    try:
+        _POOL.submit(_save_disk_cache)
+    except Exception:  # noqa: BLE001
+        pass
     return val
 
 
@@ -240,6 +304,8 @@ def jin10_day(d):
 
 
 def fetch_jin10(start, days, force):
+    if not force and _breaker.is_open("jin10"):
+        raise RuntimeError("金十日历熔断退避中")
     jobs = []
     today = dt.datetime.now(BJ).date()
     for i in range(days):
@@ -253,7 +319,9 @@ def fetch_jin10(start, days, force):
         except Exception:
             errs += 1
     if errs == len(jobs):
+        _breaker.record_failure("jin10", cooldown=120.0)
         raise RuntimeError("金十日历全部请求失败")
+    _breaker.record_success("jin10")
     return out
 
 
@@ -292,10 +360,14 @@ def ff_week(which):
 
 
 def fetch_ff(force):
+    jobs = {
+        which: _POOL.submit(_cached, ("ff", which), 3600, lambda w=which: ff_week(w), force)
+        for which in ("thisweek", "nextweek")
+    }
     out = []
     for which in ("thisweek", "nextweek"):
         try:  # 官方要求别频繁请求：缓存 1 小时
-            out += _cached(("ff", which), 3600, lambda w=which: ff_week(w), force)
+            out += jobs[which].result(timeout=12)
         except Exception:
             if which == "thisweek":
                 raise
@@ -358,6 +430,8 @@ def nasdaq_day(d):
 
 
 def fetch_earnings(start, days, force):
+    if not force and _breaker.is_open("nasdaq"):
+        raise RuntimeError("纳斯达克财报日历熔断退避中")
     jobs = []
     for i in range(days):
         d = start + dt.timedelta(days=i)
@@ -370,7 +444,9 @@ def fetch_earnings(start, days, force):
         except Exception:
             errs += 1
     if jobs and errs == len(jobs):
+        _breaker.record_failure("nasdaq", cooldown=120.0)
         raise RuntimeError("纳斯达克财报日历请求失败")
+    _breaker.record_success("nasdaq")
     return out
 
 
@@ -505,22 +581,8 @@ def _dedupe(live, inner):
     return keep
 
 
-def handle(qs):
-    def q(k, d=""):
-        return (qs.get(k) or [d])[0]
-
-    force = q("force") == "1"
-    today = dt.datetime.now(BJ).date()
-    try:
-        start = dt.date.fromisoformat(q("from")) if q("from") else today - dt.timedelta(days=1)
-    except ValueError:
-        start = today - dt.timedelta(days=1)
-    try:
-        days = max(1, min(45, int(q("days", "15"))))
-    except ValueError:
-        days = 15
+def _build_calendar(start, days, force):
     end = start + dt.timedelta(days=days)
-
     sources, events = {}, []
     jobs = {"金十": _POOL.submit(fetch_jin10, start, days, force),
             "纳斯达克": _POOL.submit(fetch_earnings, start, min(days, 21), force)}
@@ -549,13 +611,78 @@ def handle(qs):
         d = _local_date(e)
         if not d or not (lo <= d < hi):
             continue
-        e.setdefault("allDay", False)
-        e["date"] = d
-        e.pop("key", None)
-        e["id"] = f"{e['src']}|{d}|{e.get('ts') or ''}|{e['title']}"
-        out.append(e)
+        item = dict(e)
+        item.setdefault("allDay", False)
+        item["date"] = d
+        item.pop("key", None)
+        item["id"] = f"{item['src']}|{d}|{item.get('ts') or ''}|{item['title']}"
+        out.append(item)
     out.sort(key=lambda e: (e["date"], 0 if e["allDay"] else 1, e.get("ts") or 0, -e["imp"]))
-    return {"events": out, "sources": sources, "from": lo, "days": days, "ts": int(time.time())}
+    res = {"events": out, "sources": sources, "from": lo, "days": days, "ts": int(time.time())}
+    with _lock:
+        _resp_cache[(lo, days)] = (time.time(), res)
+    return res
+
+
+def _refresh_calendar(start, days):
+    key = (start.isoformat(), days)
+    try:
+        _build_calendar(start, days, False)
+    except Exception:  # noqa: BLE001
+        pass
+    finally:
+        with _lock:
+            _resp_refreshing.discard(key)
+
+
+def handle(qs):
+    def q(k, d=""):
+        return (qs.get(k) or [d])[0]
+
+    force = q("force") == "1"
+    today = dt.datetime.now(BJ).date()
+    try:
+        start = dt.date.fromisoformat(q("from")) if q("from") else today - dt.timedelta(days=1)
+    except ValueError:
+        start = today - dt.timedelta(days=1)
+    try:
+        days = max(1, min(45, int(q("days", "15"))))
+    except ValueError:
+        days = 15
+    end = start + dt.timedelta(days=days)
+    lo, hi = start.isoformat(), end.isoformat()
+    key = (lo, days)
+
+    if not force:
+        now = time.time()
+        with _lock:
+            hit = _resp_cache.get(key)
+            if hit:
+                age = now - hit[0]
+                if age < 300:
+                    return hit[1]
+                if age < 6 * 3600:
+                    if key not in _resp_refreshing:
+                        _resp_refreshing.add(key)
+                        try:
+                            _POOL.submit(_refresh_calendar, start, days)
+                        except Exception:  # noqa: BLE001
+                            _resp_refreshing.discard(key)
+                    return hit[1]
+            # 复用已缓存的更宽时间窗口（如 22d 覆盖 16d）
+            for (c_lo, c_days), (c_ts, c_res) in _resp_cache.items():
+                if now - c_ts < 300 and c_lo <= lo:
+                    c_hi = (dt.date.fromisoformat(c_lo) + dt.timedelta(days=c_days)).isoformat()
+                    if hi <= c_hi:
+                        return {
+                            "events": [e for e in c_res["events"] if lo <= e["date"] < hi],
+                            "sources": c_res["sources"],
+                            "from": lo,
+                            "days": days,
+                            "ts": c_res["ts"],
+                        }
+
+    return _build_calendar(start, days, force)
 
 
 if __name__ == "__main__":  # 命令行自测：python ecocal.py
