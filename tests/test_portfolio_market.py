@@ -387,6 +387,53 @@ class PortfolioMarketTests(unittest.TestCase):
                 self.assertIsNone(row["intraday"]["previous"])
                 self.assertTrue(row["intraday"]["fallback"])
 
+    def test_nav_extracts_acc_nav_and_trade_statuses_and_preserves_reference_symbol(self):
+        def http_with_meta(url, **kwargs):
+            if "lsjz" in url:
+                return json.dumps({"Data": {
+                    "FundType": "007",
+                    "LSJZList": [
+                        {
+                            "FSRQ": self.nav_date,
+                            "DWJZ": "1.2",
+                            "LJJZ": "1.4567",
+                            "SGZT": " 限制大额申购 ",
+                            "SHZT": "开放赎回",
+                        },
+                        {"FSRQ": "2026-11-26", "DWJZ": "1.1", "LJJZ": True, "SGZT": ""},
+                    ],
+                }})
+            return self.http(url, **kwargs)
+
+        nav = market._nav("021778", http_with_meta, self.now)
+        self.assertEqual(nav["accNav"], 1.4567)
+        self.assertEqual(nav["purchaseStatus"], "限制大额申购")
+        self.assertEqual(nav["redeemStatus"], "开放赎回")
+        self.assertTrue(nav["qdii"])
+
+        # Boolean or invalid LJJZ / empty statuses on the latest row are ignored.
+        def http_invalid_meta(url, **kwargs):
+            if "lsjz" in url:
+                return json.dumps({"Data": {"LSJZList": [
+                    {"FSRQ": self.nav_date, "DWJZ": "1.2", "LJJZ": True, "SGZT": "  ", "SHZT": None},
+                ]}})
+            return self.http(url, **kwargs)
+
+        clean_nav = market._nav("021778", http_invalid_meta, self.now)
+        self.assertNotIn("accNav", clean_nav)
+        self.assertNotIn("purchaseStatus", clean_nav)
+        self.assertNotIn("redeemStatus", clean_nav)
+
+        # Even when intraday falls back to confirmed nav, referenceSymbol stays on valuation record.
+        self.market_quote = False
+        self.prices = []
+        row = self.valuations([{"id": "nasdaq", "code": "021778", "channel": "场外"}], http_get=http_with_meta)["nasdaq"]
+        self.assertTrue(row["intraday"]["fallback"])
+        self.assertEqual(row["referenceSymbol"], "sz159941")
+        self.assertEqual(row["confirmed"]["accNav"], 1.4567)
+        self.assertEqual(row["confirmed"]["purchaseStatus"], "限制大额申购")
+        self.assertEqual(row["confirmed"]["redeemStatus"], "开放赎回")
+
 
 if __name__ == "__main__":
     unittest.main()

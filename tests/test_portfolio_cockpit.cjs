@@ -110,6 +110,68 @@ test('embedded portfolio reports independently scoped amounts, coverage, sort fi
   assert.deepEqual(latest(), { type: 'portfolio-settings', privacy: false });
 });
 
+test('embedded portfolio bridges OTC public metadata and estimate while keeping privacy intact', () => {
+  const run = cockpit('?embed=1&theme=dark&color=cn&privacy=0');
+  run(`
+    useSnapshot({}, true);
+    state.holdings = [
+      { id: 'otc1', code: '021778', name: '广发纳指100ETF联接(QDII)人民币F', channel: '场外', shares: 100, avgCost: 6.5 }
+    ];
+    state.valuations = {
+      otc1: {
+        qdii: true,
+        underlying: '纳斯达克100',
+        referenceSymbol: 'sz159941',
+        confirmed: {
+          price: 7.5026,
+          previous: 7.4385,
+          date: '2026-12-03',
+          source: '天天基金单位净值',
+          freshness: 'qdii_lag',
+          accNav: 7.5026,
+          purchaseStatus: '限制大额申购',
+          redeemStatus: '开放赎回',
+          navHistory: [['2026-12-02', 7.4385], ['2026-12-03', 7.5026]],
+        },
+        intraday: {
+          price: 7.5401,
+          date: '2026-12-07',
+          timestamp: '2026-12-07 13:35:00+08:00',
+          source: '目标 ETF 估算',
+          method: 'etf-proxy',
+          baselineDate: '2026-12-03',
+          baselinePrice: 7.5026,
+          referenceSymbol: 'sz159941',
+          stale: false,
+          incomplete: false,
+        },
+      }
+    };
+    renderAll();
+  `);
+  const otcPos = JSON.parse(JSON.stringify(run.messages.at(-1).data)).positions[0];
+  assert.equal(otcPos.qdii, true);
+  assert.equal(otcPos.navFreshness, 'qdii_lag');
+  assert.equal(otcPos.accNav, 7.5026);
+  assert.equal(otcPos.purchaseStatus, '限制大额申购');
+  assert.equal(otcPos.redeemStatus, '开放赎回');
+  assert.equal(otcPos.underlying, '纳斯达克100');
+  assert.equal(otcPos.referenceSymbol, 'sz159941');
+  assert.equal(otcPos.estimate.price, 7.5401);
+  assert.ok(Math.abs(otcPos.estimate.pct - (7.5401 / 7.5026 - 1) * 100) < 1e-9);
+  assert.equal(otcPos.estimate.referenceSymbol, 'sz159941');
+  assert.equal(otcPos.estimate.source, '目标 ETF 估算');
+
+  run('state.privacy = true; renderAll();');
+  const privateOtc = JSON.parse(JSON.stringify(run.messages.at(-1).data)).positions[0];
+  assert.equal(privateOtc.value, null);
+  assert.equal(privateOtc.pnl, null);
+  assert.equal(privateOtc.shares, null);
+  assert.equal(privateOtc.accNav, 7.5026);
+  assert.equal(privateOtc.purchaseStatus, '限制大额申购');
+  assert.equal(privateOtc.estimate.price, 7.5401);
+});
+
 test('contribution ranks positions only within the same dated valuation method', () => {
   const run = cockpit('?embed=1');
   run(`

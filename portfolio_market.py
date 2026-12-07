@@ -226,13 +226,32 @@ def fund_nav_history(code, *, http_get, now=None):
     return {"points": points, "source": "东方财富"}
 
 
+def _nav_latest_meta(data, latest_day):
+    entries = data.get("LSJZList") or []
+    for row in entries:
+        if not isinstance(row, dict) or _iso_day(row.get("FSRQ")) != latest_day:
+            continue
+        meta = {}
+        raw_acc = row.get("LJJZ")
+        acc_nav = None if isinstance(raw_acc, bool) else positive(raw_acc)
+        if acc_nav:
+            meta["accNav"] = acc_nav
+        for field, key in (("SGZT", "purchaseStatus"), ("SHZT", "redeemStatus")):
+            val = row.get(field)
+            if isinstance(val, str) and val.strip():
+                meta[key] = val.strip()
+        return meta
+    return {}
+
+
 def _nav(code, http_get, now):
     nav_rows = []
     qdii = False
+    lsjz_data = None
     try:
-        data = _nav_data(code, http_get, 8)
-        qdii = data.get("FundType") == "007"
-        nav_rows = _nav_rows(data, now)
+        lsjz_data = _nav_data(code, http_get, 8)
+        qdii = lsjz_data.get("FundType") == "007"
+        nav_rows = _nav_rows(lsjz_data, now)
     except (OSError, ValueError, TypeError, AttributeError):
         pass
     if not nav_rows:
@@ -240,9 +259,11 @@ def _nav(code, http_get, now):
     if not nav_rows:
         return None
     day, price = nav_rows[-1]
+    extra_meta = _nav_latest_meta(lsjz_data, day) if lsjz_data else {}
     return _quote(price, nav_rows[-2][1] if len(nav_rows) > 1 else None, day, None,
                   "天天基金单位净值", "nav", qdii=qdii,
-                  navHistory=[[day, price] for day, price in nav_rows[-8:]])
+                  navHistory=[[day, price] for day, price in nav_rows[-8:]],
+                  **extra_meta)
 
 
 def _public_estimate(code, http_get, now):
@@ -562,5 +583,6 @@ def valuations(holdings, *, get_quotes, http_get, db_path, now=None, special_est
         result[key] = {"intraday": intraday, "confirmed": confirmed,
                        "confirmed_nav_date": confirmed["date"] if confirmed and confirmed["method"] == "nav" else None,
                        "etfMeta": meta, "qdii": qdii, "estimateDetails": details,
+                       "referenceSymbol": None if listed else symbol,
                        "underlyingId": group.get("key"), "underlying": group.get("index")}
     return {"valuations": result}

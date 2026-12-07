@@ -47,22 +47,26 @@ function createView({ chartAvailable = true } = {}) {
       events.push(['data', ...next.map(bar => bar.close)]);
     },
   };
+  const selectedSymbols = [];
   const sandbox = vm.createContext({
     byId, AbortController,
-    window: { klinecharts: { init() { return chartAvailable ? chart : null; } } },
+    window: {
+      klinecharts: { init() { return chartAvailable ? chart : null; } },
+      board: { select(symbol) { selectedSymbols.push(symbol); } },
+    },
     getComputedStyle: () => ({ getPropertyValue: () => '#ffb000' }),
     ResizeObserver: class { observe() {} },
     console: { warn() {} },
     fetch(url, { signal }) {
       return new Promise(resolve => {
-        requests.push({ url, signal, fail: () => resolve({ ok: false }), respond: points => resolve({ ok: true, json: async () => ({ points }) }) });
+        requests.push({ url, signal, fail: () => resolve({ ok: false }), respond: (points, source = '东方财富') => resolve({ ok: true, json: async () => ({ points, source }) }) });
       });
     },
   });
   const sources = ['main-chart.js', 'fund-nav-chart.js'].map(file =>
     readFileSync(path.join(__dirname, '../static', file), 'utf8'));
   const view = vm.runInContext(sources.join('\n') + '\ncreateFundNavView(byId)', sandbox);
-  return { view, byId, buttons, requests, events, actions };
+  return { view, byId, buttons, requests, events, actions, selectedSymbols };
 }
 
 const initial = [
@@ -78,9 +82,13 @@ test('NAV renders cached data, preserves a panned chart and ignores the previous
   assert.equal(byId('terminalNavExternal').href, 'https://fund.eastmoney.com/018147.html');
   assert.equal(byId('detailFundName').textContent, 'Fund A');
   assert.equal(byId('terminalNavValue').textContent, '1.0200');
+  assert.equal(byId('terminalNavChangeDiff').textContent, '+0.0200');
   assert.equal(byId('terminalNavChangeValue').textContent, '+2.00%');
-  assert.equal(byId('detailFundPreviousValue').textContent, '1.0000');
-  assert.equal(byId('detailFundPreviousDate').textContent, '2026-11-26');
+  assert.equal(byId('detailFundGrid').hidden, false);
+  assert.equal(byId('detailFundGrid').attrs['data-cols'], '2');
+  assert.match(byId('detailFundGrid').innerHTML, /上期 \(11-26\)<\/dt><dd[^>]*>1\.0000<\/dd>/);
+  assert.equal(byId('detailFundHistory').hidden, false);
+  assert.match(byId('detailFundHistory').innerHTML, /class="quote-performance"/);
   assert.equal(buttons[1].hidden, true);
   assert.match(requests[0].url, /018147$/);
   const firstEvents = events.length;
@@ -97,7 +105,8 @@ test('NAV renders cached data, preserves a panned chart and ignores the previous
   assert.equal(byId('terminalNavCoverage').textContent, '2026-11-26 ~ 2026-12-01');
   view.show({ code: '123456', name: 'Fund B', nav: 2, navDate: '2026-12-01' });
   assert.equal(byId('terminalNavChange').hidden, true);
-  assert.equal(byId('detailFundPrevious').hidden, true);
+  assert.equal(byId('detailFundGrid').hidden, true);
+  assert.equal(byId('detailFundHistory').hidden, true);
   assert.equal(byId('terminalNavChart').hidden, true);
   view.show({ code: '234567', name: 'Fund C', nav: 3, navDate: '2026-11-30' });
   assert.equal(requests[1].signal.aborted, true);
@@ -166,4 +175,92 @@ test('chart inspection uses confirmed points in the selected range and resets be
   view.show({ code: '222222', navHistory: [] });
   assert.equal(byId('fundNavScrubber').hidden, true);
   assert.equal(byId('fundNavReadout').hidden, true);
+});
+
+test('OTC quote card renders estimate bar, metadata grid, 52-week range, 1Y grace fallback, and ETF jump', async () => {
+  const { view, byId, requests, selectedSymbols } = createView();
+  // Build 25 points spanning 356 days (within 14-day grace of 1-year cutoff)
+  const history = [
+    ['2025-12-12', 6.0000],
+    ['2025-12-31', 6.2000],
+    ['2026-06-03', 6.8000],
+    ['2026-09-03', 7.1000],
+    ['2026-11-03', 7.4000],
+    ['2026-11-20', 7.7000],
+    ['2026-11-26', 7.3500],
+  ];
+  for (let d = 1; d <= 18; d++) {
+    const dayStr = `2026-10-${String(d).padStart(2, '0')}`;
+    history.push([dayStr, 7.2 + d * 0.01]);
+  }
+  history.push(['2026-12-02', 7.4385], ['2026-12-03', 7.5026]);
+
+  const holding = {
+    code: '021778',
+    name: '广发纳指100ETF联接(QDII)人民币F',
+    qdii: true,
+    navFreshness: 'qdii_lag',
+    accNav: 7.5026,
+    purchaseStatus: '限制大额申购',
+    redeemStatus: '开放赎回',
+    underlying: '纳斯达克100',
+    referenceSymbol: 'sz159941',
+    navSource: '天天基金单位净值',
+    navDate: '2026-12-03',
+    nav: 7.5026,
+    navHistory: [['2026-12-02', 7.4385], ['2026-12-03', 7.5026]],
+    estimate: {
+      price: 7.5401,
+      pct: 0.5,
+      date: '2026-12-07',
+      timestamp: '2026-12-07 13:35:00+08:00',
+      source: '目标 ETF 估算',
+      referenceSymbol: 'sz159941',
+      stale: false,
+      incomplete: false,
+    },
+  };
+
+  view.show(holding);
+  assert.equal(byId('detailFundKind').textContent, ' · 场外 QDII · CNY');
+  assert.equal(byId('terminalNavChangeDiff').textContent, '+0.0641');
+  assert.equal(byId('terminalNavChangeValue').textContent, '+0.86%');
+  assert.equal(byId('detailFundEstimate').hidden, false);
+  assert.equal(byId('detailFundEstimatePrice').textContent, '7.5401');
+  assert.equal(byId('detailFundEstimatePct').textContent, '+0.50%');
+  assert.match(byId('detailFundEstimateMeta').textContent, /目标 ETF 估算 · 12-07 13:35/);
+  assert.equal(byId('detailFundEstimateRef').hidden, false);
+  assert.equal(byId('detailFundEstimateRef').textContent, '看 SZ 159941 ↗');
+
+  byId('detailFundEstimateRef').click();
+  assert.deepEqual(selectedSymbols, ['sz159941']);
+
+  requests[0].respond(history, '东方财富');
+  await refresh();
+
+  assert.equal(byId('detailFundGrid').attrs['data-cols'], '3');
+  assert.match(byId('detailFundGrid').innerHTML, /上期 \(12-02\)<\/dt><dd[^>]*>7\.4385<\/dd>/);
+  assert.match(byId('detailFundGrid').innerHTML, /累计净值<\/dt><dd[^>]*>7\.5026<\/dd>/);
+  assert.match(byId('detailFundGrid').innerHTML, /申购状态<\/dt><dd class="fund-status-warn"[^>]*>限大额申购<\/dd>/);
+  assert.match(byId('detailFundGrid').innerHTML, /距52周高点<\/dt><dd class="down"[^>]*>-2\.56%<\/dd>/);
+  assert.match(byId('detailFundGrid').innerHTML, /跟踪标的<\/dt><dd[^>]*>纳斯达克100<\/dd>/);
+  assert.match(byId('detailFundGrid').innerHTML, /净值时效<\/dt><dd class="fund-status-warn"[^>]*>QDII 滞后<\/dd>/);
+
+  const histHtml = byId('detailFundHistory').innerHTML;
+  assert.match(histHtml, /52 周净值区间/);
+  assert.match(histHtml, /88%/);
+  assert.match(histHtml, /6\.0000/);
+  assert.match(histHtml, /7\.7000/);
+  assert.match(histHtml, /<dt>1Y<\/dt><dd>\+25\.0%<\/dd>/);
+  assert.match(histHtml, /东方财富确认净值截至 2026-12-03/);
+
+  // Stale/same-day estimate (est.date <= confirmed nav date) must be hidden and target ETF link moves into grid
+  view.show({
+    ...holding,
+    estimate: { ...holding.estimate, date: '2026-12-03' },
+  });
+  assert.equal(byId('detailFundEstimate').hidden, true);
+  assert.match(byId('detailFundGrid').innerHTML, /data-ref-symbol="sz159941">SZ 159941 ↗<\/button>/);
+  byId('detailFundGrid').click({ target: { closest: () => ({ dataset: { refSymbol: 'sz159941' } }) } });
+  assert.deepEqual(selectedSymbols, ['sz159941', 'sz159941']);
 });

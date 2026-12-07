@@ -279,10 +279,30 @@ function publishPortfolioSummary(summary) {
     const { id, code, name, channel } = h;
     const { value, totalPnl, dailyPnl, dailyPct, dailyQuality, dailyDate, periodStartDate, quote, record } = getHoldingMetrics(h);
     const weight = summary.totalValue > 0 ? Math.min(100, Math.max(0, value / summary.totalValue * 100)) : NaN;
-    const navHistory = channel === '场外' ? asArray(record?.confirmed?.navHistory)
+    const otc = channel === '场外';
+    const navHistory = otc ? asArray(record?.confirmed?.navHistory)
       .filter(point => Array.isArray(point) && typeof point[0] === 'string'
         && Number.isFinite(point[1]) && point[1] > 0)
       .map(([date, price]) => [date, price]) : [];
+    const confirmed = otc ? record?.confirmed : null;
+    const intraday = otc && record?.intraday && !record.intraday.fallback && record.intraday.method !== 'nav' ? record.intraday : null;
+    const estBase = Number.isFinite(intraday?.baselinePrice) && intraday.baselinePrice > 0
+      ? intraday.baselinePrice
+      : (Number.isFinite(confirmed?.price) && confirmed.price > 0 ? confirmed.price : null);
+    const estPct = intraday && Number.isFinite(intraday.price) && intraday.price > 0 && estBase
+      ? (intraday.price / estBase - 1) * 100 : null;
+    const estimate = intraday && Number.isFinite(intraday.price) && intraday.price > 0 ? {
+      price: intraday.price,
+      pct: estPct,
+      date: intraday.date ?? null,
+      timestamp: intraday.timestamp ?? null,
+      source: intraday.source ?? null,
+      method: intraday.method ?? null,
+      stale: intraday.stale === true,
+      incomplete: intraday.incomplete === true,
+      baselineDate: intraday.baselineDate ?? null,
+      referenceSymbol: intraday.referenceSymbol ?? null,
+    } : null;
     return { id, code, name, channel, symbol: h.symbol, account: h.account,
       weight: visibleAmount(weight), pnl: visibleAmount(totalPnl), dailyPnl: visibleAmount(dailyPnl),
       value: visibleAmount(value), shares: visibleAmount(h.shares),
@@ -296,9 +316,19 @@ function publishPortfolioSummary(summary) {
       dailyQuality,
       valuationDate: quote?.date ?? null,
       fallback: quote?.fallback === true,
-      nav: channel === '场外' ? record?.confirmed?.price : undefined,
-      navDate: channel === '场外' ? record?.confirmed?.date : undefined,
-      navSource: channel === '场外' ? record?.confirmed?.source : undefined,
+      nav: otc ? confirmed?.price : undefined,
+      navDate: otc ? confirmed?.date : undefined,
+      navSource: otc ? confirmed?.source : undefined,
+      ...(otc ? {
+        navFreshness: confirmed?.freshness ?? null,
+        accNav: Number.isFinite(confirmed?.accNav) && confirmed.accNav > 0 ? confirmed.accNav : null,
+        purchaseStatus: typeof confirmed?.purchaseStatus === 'string' && confirmed.purchaseStatus ? confirmed.purchaseStatus : null,
+        redeemStatus: typeof confirmed?.redeemStatus === 'string' && confirmed.redeemStatus ? confirmed.redeemStatus : null,
+        qdii: record?.qdii === true,
+        underlying: typeof record?.underlying === 'string' && record.underlying ? record.underlying : null,
+        referenceSymbol: intraday?.referenceSymbol || record?.referenceSymbol || null,
+        estimate,
+      } : {}),
       ...(navHistory.length ? { navHistory } : {}) };
   }) : [];
   const data = {

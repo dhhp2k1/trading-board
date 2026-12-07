@@ -9,7 +9,7 @@
 <link rel="stylesheet" href="news.css?v=0.8.42">
 <link rel="stylesheet" href="ecocal.css?v=0.8.18">
 <link rel="stylesheet" href="terminal-portfolio.css?v=0.8.43">
-<link rel="stylesheet" href="asset-context.css?v=0.8.43">
+<link rel="stylesheet" href="asset-context.css?v=0.8.44">
 </head>
 <body>
 <div id="topbar">
@@ -184,16 +184,24 @@
         <h2 id="detailFundName" class="quote-name"></h2>
         <div class="quote-headline">
           <strong id="terminalNavValue" class="quote-price">—</strong>
-          <span id="terminalNavChange" class="quote-change" hidden><span id="terminalNavChangeValue"></span></span>
+          <span id="terminalNavChange" class="quote-change" hidden><span id="terminalNavChangeDiff"></span><span id="terminalNavChangeValue"></span></span>
         </div>
         <div class="quote-meta">
-          <span><span id="terminalNavCode"></span> · 确认单位净值</span>
-          <time id="terminalNavDate" title="净值日期"></time>
+          <span id="detailFundMeta"><span id="terminalNavCode"></span><span id="detailFundKind"> · 确认单位净值</span></span>
+          <time id="terminalNavDate" title="确认净值日期"></time>
         </div>
-        <dl class="quote-grid" id="detailFundPrevious" hidden>
-          <div><dt>上期单位净值</dt><dd id="detailFundPreviousValue"></dd></div>
-          <div><dt>上期净值日期</dt><dd id="detailFundPreviousDate"></dd></div>
-        </dl>
+        <div id="detailFundEstimate" class="fund-estimate" hidden>
+          <div class="fund-est-top">
+            <span id="detailFundEstimateLabel" class="fund-est-label">盘中参考估算</span>
+            <span id="detailFundEstimateVal" class="fund-est-val"><strong id="detailFundEstimatePrice"></strong><span id="detailFundEstimatePct"></span></span>
+          </div>
+          <div class="fund-est-sub">
+            <span id="detailFundEstimateMeta"></span>
+            <button type="button" id="detailFundEstimateRef" class="fund-ref-btn" hidden></button>
+          </div>
+        </div>
+        <dl class="quote-grid fund-quote-grid" id="detailFundGrid" hidden></dl>
+        <div id="detailFundHistory" hidden></div>
       </div>
     </section>
     <section id="terminalDetails" hidden aria-labelledby="terminalDetailTitle">
@@ -342,7 +350,7 @@
   <form method="dialog"><button type="submit">关闭</button></form>
 </dialog>
 <script src="asset-context.js?v=0.8.42" onerror="void 0"></script>
-<script defer src="fund-nav-chart.js?v=0.8.43" onerror="void 0"></script>
+<script defer src="fund-nav-chart.js?v=0.8.44" onerror="void 0"></script>
 <script defer src="terminal-portfolio.js?v=0.8.43" onerror="void 0"></script>
 </body>
 </html>
