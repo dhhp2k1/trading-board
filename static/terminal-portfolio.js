@@ -11,6 +11,7 @@
   const rows = byId("terminalHoldingRows");
   const status = byId("terminalHoldingStatus");
   const scroll = left.querySelector(".terminal-holdings-scroll");
+  const channelFilter = byId("terminalHoldingChannel");
   const metricToggle = byId("terminalHoldingMetric");
   const metricHeader = left.querySelector('[data-portfolio-sort="metric"]');
   const all = byId("terminalAllHoldings");
@@ -24,6 +25,7 @@
   const currency = new Intl.NumberFormat("zh-CN", { style: "currency", currency: "CNY" });
   const number = new Intl.NumberFormat("zh-CN", { maximumFractionDigits: 6 });
   let positions = [], summary = null, selectedHoldingId = null;
+  let loadError = "";
   let sortKey = "metric", sortOrder = -1, metric = "weight", scrollTop = 0;
   let pointerInRows = false;
   let lastSettings = "";
@@ -65,18 +67,26 @@
     if (container.textContent !== list.textContent) container.replaceChildren(list);
   }
 
+  function filteredPositions() {
+    const channel = channelFilter.value;
+    return channel ? positions.filter((position) => position.channel === channel) : positions;
+  }
+
   function renderPositions(explicitSort = false) {
     if (left.hidden) return;
+    const visible = filteredPositions();
+    message(status, loadError || (!summary?.ready ? "正在读取持仓…"
+      : visible.length ? "" : channelFilter.value ? `暂无${channelFilter.value}持仓` : "暂无持仓"));
     const field = sortKey === "metric" ? metric : sortKey;
     const focused = rows.contains(document.activeElement) ? document.activeElement : null;
     const top = scroll.scrollTop;
     const existing = new Map(Array.from(rows.rows, row => [row.dataset.holdingId, row]));
     const freezeOrder = !explicitSort && (pointerInRows || focused);
-    const currentIds = new Set(positions.map(position => position.id));
+    const currentIds = new Set(visible.map(position => position.id));
     for (const [id, row] of existing) {
       if (!currentIds.has(id)) row.remove();
     }
-    const sorted = [...positions].sort((a, b) => {
+    const sorted = [...visible].sort((a, b) => {
       const first = a[field], second = b[field];
       if (!Number.isFinite(first)) return Number.isFinite(second) ? 1 : 0;
       if (!Number.isFinite(second)) return -1;
@@ -176,6 +186,7 @@
     if (!left.hidden && !showHoldings) scrollTop = scroll.scrollTop;
     document.body.classList.toggle("terminal-holdings", showHoldings);
     left.hidden = !showHoldings;
+    all.hidden = !showHoldings;
     watch.setAttribute("aria-pressed", String(!showHoldings));
     holdings.setAttribute("aria-pressed", String(showHoldings));
     if (!showHoldings) showOverview(false);
@@ -211,7 +222,7 @@
 
   function renderSelection() {
     const position = left.hidden || !overview.hidden || document.body.classList.contains("mini") ? null
-      : positions.find((item) => item.id === selectedHoldingId);
+      : filteredPositions().find((item) => item.id === selectedHoldingId);
     const otc = position?.channel === "场外";
     window.dispatchEvent(new CustomEvent("board:fund-context", { detail: otc ? position : null }));
     nav.hidden = !otc;
@@ -243,6 +254,11 @@
   function selectHolding(position) {
     const symbol = listedSymbol(position);
     if (!symbol && position.channel !== "场外") return;
+    if (channelFilter.value && channelFilter.value !== position.channel) {
+      channelFilter.value = position.channel;
+      scroll.scrollTop = 0;
+      renderPositions(true);
+    }
     setSelectedHolding(position.id);
     showOverview(false);
     if (symbol && symbol !== window.board.selected) window.board.selectListedHolding(position);
@@ -254,11 +270,17 @@
   }
 
   function restoreSelection() {
-    const selected = positions.find((item) => item.id === selectedHoldingId);
-    const position = selected || positions.find((item) => listedSymbol(item) === window.board.selected)
-      || positions.find((item) => listedSymbol(item) || item.channel === "场外");
-    if (position && overview.hidden) selectHolding(position);
-    else renderSelection();
+    if (overview.hidden) {
+      const visible = filteredPositions();
+      const selected = visible.find((item) => item.id === selectedHoldingId);
+      const position = selected || visible.find((item) => listedSymbol(item) === window.board.selected)
+        || visible.find((item) => listedSymbol(item) || item.channel === "场外");
+      if (position) {
+        selectHolding(position);
+        return;
+      }
+    }
+    renderSelection();
   }
 
   const modeKey = "trading-board-terminal-mode";
@@ -305,6 +327,11 @@
     showOverview(show);
     if (!show) restoreSelection();
   });
+  channelFilter.addEventListener("change", () => {
+    scroll.scrollTop = 0;
+    renderPositions(true);
+    restoreSelection();
+  });
   metricToggle.addEventListener("click", () => {
     metric = metric === "weight" ? "dailyPnl" : "weight";
     const showingPnl = metric === "dailyPnl";
@@ -317,9 +344,10 @@
     if (left.hidden || document.body.classList.contains("mini")) return;
     const symbol = event.detail?.symbol;
     if (!symbol) return;
-    const selected = positions.find((item) => item.id === selectedHoldingId);
+    const visible = filteredPositions();
+    const selected = visible.find((item) => item.id === selectedHoldingId);
     const match = selected && listedSymbol(selected) === symbol ? selected
-      : positions.find((item) => listedSymbol(item) === symbol);
+      : visible.find((item) => listedSymbol(item) === symbol);
     setSelectedHolding(match?.id ?? null);
     showOverview(false);
   });
@@ -349,8 +377,9 @@
       }
     }
     if (data.type === "portfolio-summary") {
+      loadError = data.error || "";
       if (data.ready === false && summary?.ready === true) {
-        message(status, data.error || "");
+        renderPositions();
         return;
       }
       const firstReady = summary?.ready !== true && data.ready === true;
@@ -358,7 +387,6 @@
       positions = Array.isArray(data.positions) ? data.positions : [];
       if (metric === "weight") metricHeader.title = weightLabel();
       renderPositions();
-      message(status, data.error || (data.ready === false ? "正在读取持仓…" : positions.length ? "" : "暂无持仓"));
       if (selectedHoldingId !== null && !positions.some((item) => item.id === selectedHoldingId)) {
         setSelectedHolding(null);
       }

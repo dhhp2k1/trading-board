@@ -118,18 +118,25 @@ test('holdings refresh updates cells without moving hovered or focused rows', ()
   document.createElement = () => new Element();
   const rows = new Element();
   const scroll = { scrollTop: 165 };
+  const channelFilter = { value: '' };
+  const status = {};
   const clicks = [];
-  const context = vm.createContext({ document, rows, scroll, clicks });
+  const context = vm.createContext({ document, rows, scroll, channelFilter, status, clicks });
   const run = (code) => vm.runInContext(code, context);
   run(`
     const left = { hidden: false };
-    let positions = [{ id: 'a', name: 'A', weight: 60 }, { id: 'b', name: 'B', weight: 40 }];
+    const summary = { ready: true };
+    const loadError = '';
+    let positions = [
+      { id: 'a', name: 'A', channel: '场内', weight: 60 },
+      { id: 'b', name: 'B', channel: '场外', weight: 40 },
+    ];
     let sortKey = 'metric', sortOrder = -1, metric = 'weight', pointerInRows = false;
     let selectedHoldingId = 'a';
     const weight = String, change = String, pnl = String;
     function message(element, text) { element.textContent = text; }
     function selectHoldingById(id) { clicks.push(id); }
-    ${terminal.slice(terminal.indexOf('  function renderPositions('), terminal.indexOf('  function syncCockpitSelection('))}
+    ${terminal.slice(terminal.indexOf('  function filteredPositions('), terminal.indexOf('  function syncCockpitSelection('))}
     renderPositions();
   `);
   const [a, b] = rows.rows;
@@ -150,6 +157,17 @@ test('holdings refresh updates cells without moving hovered or focused rows', ()
   assert.deepEqual(rows.rows, [b, a]);
   assert.equal(document.activeElement, button);
   assert.equal(scroll.scrollTop, 165);
+
+  channelFilter.value = '场外';
+  run('renderPositions(true)');
+  assert.deepEqual(rows.rows, [b]);
+  assert.equal(status.textContent, '');
+  run('positions.pop(); renderPositions()');
+  assert.equal(rows.rows.length, 0);
+  assert.equal(status.textContent, '暂无场外持仓');
+  channelFilter.value = '';
+  run('renderPositions(true)');
+  assert.equal(rows.rows[0].dataset.holdingId, 'a');
 });
 
 test('Ctrl+wheel scales the main chart at the pointer without changing board zoom', () => {

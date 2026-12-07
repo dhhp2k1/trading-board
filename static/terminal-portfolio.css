@@ -12,8 +12,9 @@ body.mini #terminalNav { display: none !important; }
 #terminalHoldings { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 #terminalHoldings[hidden], #terminalNav[hidden] { display: none; }
 .terminal-holdings-controls { display: flex; gap: .3rem; padding: .35rem .4rem; flex-wrap: wrap; border-bottom: 1px solid var(--line); }
-.terminal-holdings-controls button { padding-inline: .45rem; }
-.terminal-holdings-controls :is([aria-pressed="true"], [aria-expanded="true"]) { background: var(--sel); color: var(--text); }
+.terminal-holdings-controls :is(button, select), #terminalAllHoldings { padding-inline: .45rem; }
+#terminalAllHoldings { margin-left: auto; white-space: nowrap; }
+.terminal-holdings-controls [aria-pressed="true"], #terminalAllHoldings[aria-expanded="true"] { background: var(--sel); color: var(--text); }
 .terminal-holdings-scroll { flex: 1; min-height: 0; overflow: auto; scrollbar-gutter: stable; }
 #terminalHoldings table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
 #terminalHoldings th, #terminalHoldings td { padding: .35rem .4rem; text-align: right; white-space: nowrap; }
@@ -22,10 +23,10 @@ body.mini #terminalNav { display: none !important; }
 #terminalHoldings tbody tr { border-bottom: 1px solid var(--line); cursor: pointer; }
 #terminalHoldings tbody tr:hover, #terminalHoldings tr:focus-within { background: var(--hl); }
 #terminalHoldings tbody tr[data-selected] { background: var(--sel); }
-#terminalHoldings td button { border: 0; padding: 0; background: none; text-align: left; overflow-wrap: anywhere; }
+#terminalHoldings td button { border: 0; padding: 0; background: none; color: inherit; text-align: left; overflow-wrap: anywhere; }
 #terminalHoldingStatus { margin: .5rem .65rem; }
 #terminalHoldingStatus:empty { display: none; }
-#terminalHoldings th button { border: 0; background: none; padding: 0; white-space: nowrap; }
+#terminalHoldings th button { border: 0; background: none; color: inherit; padding: 0; white-space: nowrap; }
 #terminalHoldings th[aria-sort="descending"] button::after { content: " ↓"; }
 #terminalHoldings th[aria-sort="ascending"] button::after { content: " ↑"; }
 
