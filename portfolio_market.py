@@ -8,6 +8,7 @@ from concurrent.futures import ThreadPoolExecutor, wait
 from contextlib import closing
 from datetime import date, datetime, time, timedelta, timezone
 from threading import Lock
+from time import monotonic
 
 from etf_peers import catalog, number, positive
 
@@ -19,6 +20,8 @@ PENDING = {}
 _DB_CACHE = {}
 _DB_LOCK = Lock()
 RETRY_SECONDS = 25
+MARKET_SAVE_SECONDS = 60
+HISTORY_WAIT_SECONDS = 2
 SYMBOL = re.compile(r"(sh|sz|bj)\d{6}")
 FUND = re.compile(r"\d{6}")
 FUND_REFERER = "https://fundf10.eastmoney.com/"
@@ -82,7 +85,7 @@ def _ensure_cache(path):
                         entries[row[0]] = (json.loads(row[1]) if row[1] else None, row[2], row[3])
                     except ValueError:
                         pass
-        bucket = {"entries": entries, "inited": exists}
+        bucket = {"entries": entries, "inited": exists, "market_saved": {}}
         _DB_CACHE[key_path] = bucket
         return bucket
 
@@ -106,8 +109,19 @@ def _flush_cache(path, dirty):
     rows = []
     with _DB_LOCK:
         for key, (value, observed, attempted) in dirty.items():
+            current = bucket["entries"].get(key)
+            if current and current[2] > attempted:
+                continue
             bucket["entries"][key] = (value, observed, attempted)
+            # Live prices stay current in RAM. Persist occasional restart checkpoints only.
+            if key.startswith("market:"):
+                saved = bucket["market_saved"].get(key)
+                if saved is not None and 0 <= attempted - saved < MARKET_SAVE_SECONDS:
+                    continue
+                bucket["market_saved"][key] = attempted
             rows.append((key, json.dumps(value, ensure_ascii=False) if value else None, observed, attempted))
+        if not rows:
+            return
         bucket["inited"] = True
     with closing(sqlite3.connect(key_path, timeout=1)) as db, db:
         db.execute("PRAGMA journal_mode=WAL")
@@ -135,12 +149,14 @@ def _load(path, key, ttl, fetch, current, dirty=None, dirty_lock=None):
         stored, observed, attempted = None, 0, 0
     if stored and 0 <= current - observed < ttl:
         return stored, False
-    if 0 <= current - attempted < RETRY_SECONDS:
+    if ttl and 0 <= current - attempted < RETRY_SECONDS:
         return stored, True
     try:
         value = fetch()
     except (OSError, ValueError, TypeError, AttributeError, KeyError):
         value = None
+    if not ttl and (not value or value == stored):
+        return stored, not value
     if value and (not stored or _cache_order(value) >= _cache_order(stored)):
         stored, observed = value, current
     else:
@@ -149,6 +165,9 @@ def _load(path, key, ttl, fetch, current, dirty=None, dirty_lock=None):
         key_path = os.path.abspath(str(path))
         bucket = _ensure_cache(key_path)
         with _DB_LOCK:
+            latest = bucket["entries"].get(key)
+            if latest and latest[2] > current:
+                return latest[0], True
             bucket["entries"][key] = (stored, observed, current)
         if dirty_lock is not None:
             with dirty_lock:
@@ -377,22 +396,30 @@ def _quote(price, previous, day, stamp, source, method, **extra):
 
 
 def _market_quote(raw, now):
-    stamp = _stamp(raw.get("time"))
+    if "asOf" in raw:
+        try:
+            stamp = datetime.fromtimestamp(raw["asOf"] / 1000, BJ)
+        except (TypeError, ValueError, OSError, OverflowError):
+            return None
+    else:
+        stamp = _stamp(raw.get("time"))
     price, previous = positive(raw.get("price")), positive(raw.get("prevClose"))
-    if (not stamp or stamp > now or not price or stamp.time() < time(9, 30) or
+    if (not stamp or stamp > now + timedelta(seconds=30) or not price or stamp.time() < time(9, 30) or
             ("open" in raw and not positive(raw["open"]))):
         return None
     valued = _stamp(raw.get("valuationTime"))
     iopv, iopv_source = positive(raw.get("iopv")), "集思录"
     if not valued and iopv and raw.get("source") == "腾讯":
         valued, iopv_source = stamp, "腾讯 IOPV"
-    if not valued or valued > now or abs((stamp - valued).total_seconds()) > 60:
+    if not valued or valued > now + timedelta(seconds=30) or abs((stamp - valued).total_seconds()) > 60:
         iopv = None
     bid, ask = positive(raw.get("bid")), positive(raw.get("ask"))
     amount = number(raw.get("amount"))
     spread = 20000 * (ask - bid) / (ask + bid) if bid and ask and ask >= bid else None
     return _quote(price, previous, stamp.date().isoformat(), stamp.isoformat(sep=" "),
-                  raw.get("source") or "腾讯", "market",
+                  raw.get("source") or "未知来源", "market",
+                  session=raw.get("session", "unknown"), delayed=bool(raw.get("delayed")),
+                  stale=bool(raw.get("stale") or raw.get("error")), reason=raw.get("reason"),
                   iopv=iopv, valuationTime=valued.isoformat(sep=" ") if iopv else None,
                   iopvSource=iopv_source if iopv else None, bid=bid, ask=ask,
                   amount=amount if amount is not None and amount >= 0 else None, spreadBps=spread)
@@ -415,10 +442,47 @@ def _expected_close(now):
 
 def _stale_stamp(quote, stale, now):
     stamp = _stamp(quote["timestamp"])
-    if stale or quote["date"] != now.date().isoformat():
+    if stale or quote.get("stale") or not stamp:
         return True
-    active = time(9, 30) <= now.time() < time(11, 30) or time(13) <= now.time() < CLOSE
-    return not stamp or active and (now - stamp).total_seconds() > 180
+    # The shared provider checks the expected trading date for weekends and holidays.
+    if quote.get("session") in ("closed", "break"):
+        return False
+    if quote["date"] != now.date().isoformat():
+        return True
+    if quote.get("delayed"):
+        # Provider already checks the declared delay against the expected session time.
+        return False
+    if now.time() >= CLOSE:
+        now = datetime.combine(now.date(), CLOSE, BJ)
+    elif time(11, 30) <= now.time() < time(13):
+        now = datetime.combine(now.date(), time(11, 30), BJ)
+    limit = 60 if quote["method"] == "market" else 180
+    return (now - stamp).total_seconds() > limit
+
+
+def _quality(point):
+    if not point:
+        return None
+    stamp = _stamp(point.get("timestamp"))
+    session = point.get("session", "unknown")
+    if point.get("fallback"):
+        status = "fallback"
+    elif point.get("stale"):
+        status = "stale"
+    elif point["method"] in ("nav", "close"):
+        status = "confirmed"
+    elif not stamp:
+        status = "stale"
+    elif point.get("delayed"):
+        status = "delayed"
+    elif point["method"] != "market":
+        status = "estimated"
+    elif session in ("closed", "break"):
+        status = "closed"
+    else:
+        status = "live"
+    return {**point, "asOf": round(stamp.timestamp() * 1000) if stamp else None,
+            "session": session, "delayed": bool(point.get("delayed")), "status": status}
 
 
 def _proxy(nav, quote, rows, holding, reference, stale, now):
@@ -445,6 +509,8 @@ def _proxy(nav, quote, rows, holding, reference, stale, now):
     return _quote(value, previous, quote["date"], quote["timestamp"],
                   "目标 ETF 估算" if baseline else "目标 ETF 单日近似估算", method,
                   freshness="estimated", stale=_stale_stamp(quote, stale, now), incomplete=not baseline,
+                  session=quote.get("session", "unknown"), delayed=bool(quote.get("delayed")),
+                  referenceSource=quote.get("source"), reason=quote.get("reason"),
                   baselineDate=nav["date"], baselinePrice=nav["price"], referenceSymbol=reference,
                   referenceBaseline=baseline, exposure=exposure)
 
@@ -512,17 +578,7 @@ def valuations(holdings, *, get_quotes, http_get, db_path, now=None, special_est
     symbols.update(ref for ref in refs.values() if ref)
     otc_codes = {code for h in holdings if h.get("channel") != "场内" and
                  FUND.fullmatch(code := str(h.get("code")))}
-    quote_lock = Lock()
-    fetched_quotes = None
-
-    def load_quote(symbol):
-        nonlocal fetched_quotes
-        with quote_lock:
-            if fetched_quotes is None:
-                fetched_quotes = {}
-                fetched_quotes.update(get_quotes(sorted(symbols)))
-        return _market_quote(fetched_quotes.get(symbol, {}), now)
-
+    started = monotonic()
     current = now.timestamp()
     jobs = {}
     dirty = {}
@@ -534,7 +590,6 @@ def valuations(holdings, *, get_quotes, http_get, db_path, now=None, special_est
     for symbol in sorted(symbols):
         schedule("close", symbol, 30 if time(14, 58) <= now.time() <= time(15, 3) else 180,
                  lambda s=symbol: _close_rows(s, http_get, now))
-        schedule("market", symbol, 12, lambda s=symbol: load_quote(s))
     listed_fund_codes = {symbol[2:] for symbol in listed_symbols if _listed_fund(symbol)}
     for code in sorted(otc_codes | listed_fund_codes):
         schedule("nav", code, 120, lambda c=code: _nav(c, http_get, now))
@@ -542,7 +597,19 @@ def valuations(holdings, *, get_quotes, http_get, db_path, now=None, special_est
         if code not in SPECIAL_ESTIMATES:
             schedule("estimate", code, 45, lambda c=code: _public_estimate(c, http_get, now))
 
-    wait([future for future in jobs.values() if future is not None], timeout=8)
+    # The board's shared quote provider already bounds its wait and coalesces requests.
+    # Run it alongside history/NAV jobs without queueing behind them in the worker pool.
+    try:
+        quotes = get_quotes(sorted(symbols)) if symbols else {}
+    except (OSError, ValueError, TypeError, AttributeError, KeyError):
+        quotes = {}
+    received = now + timedelta(seconds=monotonic() - started)
+    markets = {symbol: _load(db_path, f"market:{symbol}", 0,
+                            lambda: _market_quote(quotes.get(symbol, {}), received),
+                            current, dirty, dirty_lock)
+               for symbol in symbols}
+    wait([future for future in jobs.values() if future is not None],
+         timeout=max(0, HISTORY_WAIT_SECONDS - (monotonic() - started)))
     with dirty_lock:
         to_flush = dict(dirty)
     if to_flush:
@@ -568,7 +635,7 @@ def valuations(holdings, *, get_quotes, http_get, db_path, now=None, special_est
         key = holding["id"]
         listed = holding.get("channel") == "场内"
         symbol = _listed_symbol(holding) if listed else refs.get(key)
-        market, stale_market = resolve("market", symbol)
+        market, stale_market = markets.get(symbol, (None, True))
         history_rows, stale_history = resolve("close", symbol)
         rows = _completed(history_rows["rows"], now) if history_rows else []
         close = None
@@ -658,7 +725,7 @@ def valuations(holdings, *, get_quotes, http_get, db_path, now=None, special_est
                           if day < intraday["date"]), None)
             if prior and prior[1] == intraday["previous"]:
                 intraday = {**intraday, "previousDate": prior[0]}
-        result[key] = {"intraday": intraday, "confirmed": confirmed,
+        result[key] = {"intraday": _quality(intraday), "confirmed": _quality(confirmed),
                        "confirmed_nav_date": confirmed["date"] if confirmed and confirmed["method"] == "nav" else None,
                        "etfMeta": meta, "qdii": qdii, "estimateDetails": details,
                        "referenceSymbol": None if listed else symbol,

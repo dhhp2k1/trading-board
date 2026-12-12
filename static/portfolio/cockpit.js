@@ -272,6 +272,51 @@ function syncEmbeddedPreferences(data) {
   renderAll(true, Object.hasOwn(changes, 'privacy'));
 }
 
+// A displayed price, its premium and return must all come from one ledger snapshot.
+const statusNames = {
+  live: '行情', estimated: '估算', confirmed: '已确认', closed: '休市',
+  delayed: '延时', stale: '滞后', missing: '缺价', fallback: '回退', unknown: '时间未知'
+};
+const unavailableReasons = {
+  ledgerDiscontinuity: '期内有校准或归档，盈亏不可比',
+  missingBaseline: '缺少可比基准', incompleteEstimate: '估算覆盖不足',
+  noExposure: '期内无持仓', delayed: '延时报价', stale: '数据滞后', fallback: '使用回退价'
+};
+
+function snapshotQuote(point, record) {
+  const status = !point ? 'missing' : point.status;
+  const time = Number.isFinite(point?.asOf) ? new Date(point.asOf).toLocaleString('zh-CN', {
+    timeZone: 'Asia/Shanghai', hour12: false, month: '2-digit', day: '2-digit',
+    hour: '2-digit', minute: '2-digit', second: '2-digit'
+  }) : point?.timestamp || point?.date;
+  const warning = ['stale', 'delayed', 'missing', 'fallback', 'unknown'].includes(status)
+    ? statusNames[status] : point?.periodReason === 'ledgerDiscontinuity' ? '不可比' : '';
+  const label = point?.session === 'break' && status === 'closed' ? '午休' : statusNames[status];
+  const reason = unavailableReasons[point?.periodReason];
+  const premium = state.valuationBasis === 'intraday' && point?.method === 'market' ? record?.etfMeta?.premium : null;
+  return {
+    price: point?.price ?? null, premium: Number.isFinite(premium) ? premium : null,
+    asOf: point?.asOf ?? null, status, warning, label,
+    info: [label, point?.source, time, point?.reason, reason].filter(Boolean).join(' · ')
+  };
+}
+
+function coverageText(coverage) {
+  if (!coverage?.statusCounts || !coverage.total) return '';
+  const { statusCounts, statusCosts, totalCost } = coverage;
+  const keys = Object.keys(statusNames).filter(key => statusCounts[key] > 0);
+  const weighted = !state.privacy && totalCost > 0 && keys.length
+    && keys.every(key => Number.isFinite(statusCosts?.[key]) && statusCosts[key] >= 0)
+    && Math.abs(keys.reduce((sum, key) => sum + statusCosts[key], 0) - totalCost) < 0.01;
+  const parts = keys.map(key => {
+    const pct = weighted && statusCosts[key] / totalCost * 100;
+    const value = !weighted ? statusCounts[key] + '项'
+      : pct > 0 && pct < 0.1 ? '<0.1%' : Number(pct.toFixed(1)) + '%';
+    return statusNames[key] + ' ' + value;
+  });
+  return parts.length ? (weighted ? '全仓成本' : '全仓') + ' · ' + parts.join(' · ') : '';
+}
+
 function publishPortfolioSummary(summary) {
   if (!embed) return;
   const visibleAmount = amount => state.ready && !state.demo && !state.privacy && Number.isFinite(amount) ? amount : null;
@@ -309,6 +354,7 @@ function publishPortfolioSummary(summary) {
     return { id, code, name, channel, symbol: h.symbol, account: h.account,
       weight: visibleAmount(weight), pnl: visibleAmount(totalPnl), dailyPnl: visibleAmount(dailyPnl),
       value: visibleAmount(value), shares: visibleAmount(h.shares),
+      snapshotQuote: snapshotQuote(quote, record),
       changePct: Number.isFinite(dailyPct) ? dailyPct : null,
       covered: Number.isFinite(value),
       comparable: Number.isFinite(dailyPnl),
@@ -358,6 +404,7 @@ function publishPortfolioSummary(summary) {
     ready: state.ready,
     error: state.valuationError,
     comparable: state.demo ? 0 : summary.comparable,
+    coverageText: summary.coverageText,
     partialComparable: state.demo ? 0 : summary.partialComparable,
     partialCoverage: !state.demo && Number.isFinite(summary.partialCoverage) ? summary.partialCoverage : null,
     positions
@@ -459,6 +506,9 @@ function refreshSnapshot({ manual = false, writePath } = {}) {
       if (snapshot.revision < Math.max(minimumRevision, state.revision ?? 0)) {
         throw new Error('接口返回的账本修订过旧');
       }
+      if (state.ready && snapshot.revision === state.revision && Date.parse(snapshot.valuedAt) < Date.parse(state.valuedAt)) {
+        throw new Error('估值时间倒退，保留上一版快照');
+      }
       const keepForms = state.ready && !writePath;
       if (importPreferenceOverrides) {
         snapshot.preferences = { ...asRecord(snapshot.preferences), ...importPreferenceOverrides };
@@ -467,7 +517,7 @@ function refreshSnapshot({ manual = false, writePath } = {}) {
       importPreferenceOverrides = null;
       state.valuationError = '';
       renderAll(keepForms, false, keepForms);
-      if (manual) showToast('组合快照已刷新');
+      if (manual) showToast(coverageText(state.snapshotSummary[state.valuationBasis]?.coverage) || '组合快照已读取');
       return true;
     } catch (error) {
       if (snapshotRequest !== request) return false;
@@ -729,7 +779,8 @@ function getPortfolioSummary(positions = state.holdings) {
     totalValue, totalCost, coveredCost, totalPnl, totalPct, dailyPnl, dailyPct, onPct, offPct,
     byClass, holdings, covered, comparable, partialComparable, partialCoverage,
     dates: backend ? backend.coverage.dates : dates, dailyDates, periods,
-    fallbackCount: backend ? backend.coverage.fallbackIds.length : 0
+    fallbackCount: backend ? backend.coverage.fallbackIds.length : 0,
+    coverageText: coverageText(backend?.coverage)
   };
 }
 
@@ -887,7 +938,7 @@ function quoteLabel(quote) {
     realtime: '场内行情', estimated: '盘中估算', confirmed: '确认净值',
     qdii_lag: 'QDII 净值滞后', market: '场内行情', close: '收盘价'
   }[quote.freshness] || '估值';
-  return [quote.method === 'close' ? '确认收盘价' : label, quote.fallback && '回退', quote.incomplete && '覆盖不足', quote.stale && '滞后', quote.date]
+  return [quote.method === 'close' ? '确认收盘价' : label, quote.fallback && '回退', quote.incomplete && '覆盖不足', quote.delayed && '延时', quote.stale && '滞后', quote.date]
     .filter(Boolean).map(escapeHtml).join(' · ');
 }
 
@@ -1039,7 +1090,7 @@ function renderTopBar(summary) {
   const status = state.ready ? embed ? coverage + ` · 可比较 ${summary.comparable}/${summary.holdings}` : '本地真实账本'
     : '正在读取本地账本…';
   document.getElementById('portfolio-status').textContent = state.demo ? '示例预览 · 修改仅在本次预览保留'
-    : state.valuationError || status;
+    : state.valuationError || [status, summary.coverageText].filter(Boolean).join(' · ');
 }
 
 // ------------------------------------------------------------------------
@@ -1050,7 +1101,8 @@ function renderKpis(s) {
   const dcaPct = monthlyTarget ? Math.min(100, Math.round((state.dcaExecutedMonth / monthlyTarget) * 100)) : 0;
   const nextPlan = state.dcaPlans.filter(p => p.active && !p.skipped).sort((a, b) => a.nextDate.localeCompare(b.nextDate))[0];
   const nextHolding = nextPlan ? state.holdings.find(h => h.id === nextPlan.holdingId) : null;
-  const basisLabel = state.valuationBasis === 'intraday' ? '估算期内盈亏' : '确认期内盈亏';
+  const basisLabel = (s.comparable < s.holdings ? '可比部分 · ' : '') +
+    (state.valuationBasis === 'intraday' ? '估算期内盈亏' : '确认期内盈亏');
 
   document.getElementById('kpi-strip').innerHTML = `
     <!-- 持仓市值 -->
@@ -1282,10 +1334,11 @@ function renderLeafRow(h, totalValue, isChild) {
   const name = escapeHtml(h.name);
   const nameAction = embed ? (h.channel === '场外' ? '查看净值' : '查看行情') : '查看详情';
   const selectHolding = embed ? `selectPortfolioHolding(${eventArg(h.id)})` : `openHoldingDrawer(${eventArg(h.id)}, 'overview')`;
+  const quality = snapshotQuote(m.quote, m.record);
   const valuationInfo = [
     usesConfirmedNav ? `市值按确认净值 ${priceLabel(m.price)}` : `估值 ${priceLabel(m.price)}`,
-    m.quote?.source, m.quote?.timestamp
-  ].filter(Boolean).map(escapeHtml).join(' · ') + ' · ' + quoteLabel(m.quote);
+    quality.info
+  ].filter(Boolean).map(escapeHtml).join(' · ');
 
   const sharesCell = state.inlineCalibrate && !state.privacy
     ? `
@@ -1325,6 +1378,7 @@ function renderLeafRow(h, totalValue, isChild) {
       <td class="py-3 px-2 text-right">
         <div class="mono font-medium ${signClass(m.dailyPnl)}">${fmtMoney(m.dailyPnl, true)}</div>
         <div class="mono text-[11px] ${signClass(m.dailyPct)}">${fmtPct(m.dailyPct)}</div>
+        ${quality.warning ? `<div class="text-[11px] text-accent" title="${escapeHtml(quality.info)}">${escapeHtml(quality.warning)}</div>` : ''}
       </td>
       <td class="pl-2 pr-4 text-right">
         <div class="mono font-medium ${signClass(m.totalPnl)}">${fmtMoney(m.totalPnl, true)}</div>
@@ -2527,6 +2581,12 @@ document.addEventListener('keydown', event => {
   }
 });
 
+function canAutoValue() {
+  return (embed || !document.hidden) && !state.demo && !pendingWrite
+    && !state.inlineCalibrate && !state.editingTargets
+    && (!state.activeDrawer || (state.activeDrawer === 'holding' && state.holdingDrawerTab === 'overview'));
+}
+
 // Boot
 if (embed) {
   document.documentElement.dataset.embed = '1';
@@ -2535,6 +2595,9 @@ if (embed) {
     if (window.parent === window || event.source !== window.parent || event.origin !== parentOrigin) return;
     const data = event.data;
     if (data?.type === 'portfolio-settings') syncEmbeddedPreferences(data);
+    if (data?.type === 'portfolio-quotes' && state.ready && state.valuationBasis === 'intraday' && canAutoValue()) {
+      refreshValuations();
+    }
     if (data?.type === 'portfolio-active-holding' && (data.id === null || typeof data.id === 'string')
         && activeTerminalHoldingId !== data.id) {
       activeTerminalHoldingId = data.id;
@@ -2552,10 +2615,7 @@ if (embed) {
 }
 renderAll();
 refreshSnapshot();
+// Timer also covers a disconnected board, OTC-only portfolios and standalone mode.
 setInterval(() => {
-  if ((embed || !document.hidden) && !state.demo && !pendingWrite
-      && !state.inlineCalibrate && !state.editingTargets
-      && (!state.activeDrawer || (state.activeDrawer === 'holding' && state.holdingDrawerTab === 'overview'))) {
-    refreshValuations();
-  }
+  if (canAutoValue()) refreshValuations();
 }, 15_000);

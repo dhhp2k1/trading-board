@@ -29,6 +29,15 @@ def _metrics(ledger, data, holding, point, transactions, calibrations):
     if point.get("fallback") or point.get("incomplete") or point.get("partial"):
         metrics["periodReason"] = "fallback" if point.get("fallback") else "incompleteEstimate"
         return metrics
+    # Retain last known market value without attributing stale prices to current P&L.
+    # Confirmed NAV and close-to-close returns describe their explicit historical dates.
+    if point["method"] not in ("nav", "close"):
+        if point.get("stale") or point.get("status") == "stale":
+            metrics["periodReason"] = "stale"
+            return metrics
+        if point.get("delayed") or point.get("status") == "delayed":
+            metrics["periodReason"] = "delayed"
+            return metrics
     if not (price and baseline):
         return metrics
 
@@ -86,10 +95,20 @@ def summarize(ledger, holdings, data, valuations):
 def _basis_summary(ledger, active, data, valuations, basis, transactions, calibrations):
     covered_ids, fallback_ids, dates = [], [], set()
     cohorts = defaultdict(list)
-    market_value = covered_cost = ZERO
+    status_counts, status_costs = defaultdict(int), defaultdict(Decimal)
+    market_value = covered_cost = comparable_cost = total_cost = ZERO
     for holding in active:
         identifier = holding["id"]
         point = valuations.get(identifier, {}).get(basis)
+        cost = holding["totalCost"]
+        total_cost += cost
+        status = point.get("status") if point else None
+        if not point or _price(point.get("price")) is None:
+            status = "missing"
+        elif not status:
+            status = "fallback" if point.get("fallback") else "confirmed" if basis == "confirmed" else "unknown"
+        status_counts[status] += 1
+        status_costs[status] += cost
         if point is None:
             continue
         point.update(_metrics(ledger, data, holding, point,
@@ -97,13 +116,14 @@ def _basis_summary(ledger, active, data, valuations, basis, transactions, calibr
         if point["marketValue"] is not None:
             covered_ids.append(identifier)
             market_value += point["marketValue"]
-            covered_cost += holding["totalCost"]
+            covered_cost += cost
             if point.get("date"):
                 dates.add(point["date"])
             if point.get("fallback"):
                 fallback_ids.append(identifier)
         if point["periodComparable"]:
             cohorts[point["periodStartDate"], point["periodEndDate"]].append(point)
+            comparable_cost += cost
 
     periods = [
         {"startDate": start, "endDate": end, "count": len(points),
@@ -115,7 +135,10 @@ def _basis_summary(ledger, active, data, valuations, basis, transactions, calibr
         "marketValue": market_value if covered_ids or not active else None,
         "coverage": {
             "covered": len(covered_ids), "total": len(active),
-            "coveredCost": covered_cost, "totalCost": sum((h["totalCost"] for h in active), ZERO),
+            "coveredCost": covered_cost, "totalCost": total_cost,
+            "comparableCost": comparable_cost,
+            "comparableRatio": comparable_cost / total_cost if total_cost > ZERO else None,
+            "statusCounts": dict(status_counts), "statusCosts": dict(status_costs),
             "missingIds": [h["id"] for h in active if h["id"] not in covered],
             "fallbackIds": fallback_ids, "dates": sorted(dates),
         },

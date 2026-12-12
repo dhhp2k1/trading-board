@@ -4,6 +4,7 @@ import tempfile
 import unittest
 from datetime import datetime, timedelta
 from pathlib import Path
+from unittest.mock import patch
 
 import portfolio_market as market
 
@@ -151,6 +152,68 @@ class PortfolioMarketTests(unittest.TestCase):
         row = self.valuations([self.etf])["listed"]
         self.assertEqual(row["intraday"]["price"], 4.2)
         self.assertTrue(row["intraday"]["stale"])
+
+    def test_market_uses_latest_batch_without_rewriting_sqlite_each_tick(self):
+        requests = []
+        quote = {"asOf": int(self.now.timestamp() * 1000), "price": 4.4, "prevClose": 4.2,
+                 "time": "2026-12-01 09:30:00", "source": "报价源", "session": "open"}
+
+        def batch(symbols):
+            requests.append(symbols)
+            return {symbol: dict(quote) for symbol in symbols} if self.market_quote else {}
+
+        self.quotes = batch
+        first = self.valuations([self.etf, self.fund])
+        live = first["listed"]["intraday"]
+        self.assertEqual(live["asOf"], quote["asOf"])
+        self.assertEqual((live["status"], live["source"]), ("live", "报价源"))
+        self.assertEqual(first["otc"]["intraday"]["status"], "estimated")
+        with patch.object(market.sqlite3, "connect", side_effect=AssertionError("多余的行情写盘")):
+            self.now += timedelta(seconds=3)
+            self.market_quote = False
+            old = self.valuations([self.etf, self.fund])
+            self.assertEqual(old["listed"]["intraday"]["status"], "stale")
+            self.assertEqual(old["otc"]["intraday"]["status"], "stale")
+            self.now += timedelta(seconds=3)
+            self.market_quote = True
+            quote.update(asOf=int(self.now.timestamp() * 1000), price=4.5)
+            fresh = self.valuations([self.etf, self.fund])
+        self.assertEqual(requests, [["sh510330"]] * 3)
+        self.assertEqual(fresh["listed"]["intraday"]["price"], 4.5)
+        self.assertEqual(fresh["listed"]["intraday"]["status"], "live")
+        self.assertEqual(fresh["otc"]["intraday"]["asOf"], quote["asOf"])
+
+    def test_proxy_inherits_delayed_or_stale_quote_status(self):
+        raw = self.quotes(["sh510330"])["sh510330"]
+        raw.update(delayed=True, session="open")
+        self.quotes = lambda syms: {symbol: raw for symbol in syms}
+        for status in ("delayed", "stale"):
+            with self.subTest(status=status):
+                rows = self.valuations([self.etf, self.fund])
+                for key in ("listed", "otc"):
+                    self.assertEqual(rows[key]["intraday"]["status"], status)
+                raw["delayed"] = False
+                self.now += timedelta(seconds=1)
+
+    def test_lunch_break_and_closed_session_do_not_look_like_live_ticks(self):
+        raw = self.quotes(["sh510330"])["sh510330"]
+        self.quotes = lambda syms: {symbol: raw for symbol in syms}
+        for session, hour, stamp in (("break", 12, "11:30:00"), ("closed", 17, "15:00:00")):
+            with self.subTest(session=session):
+                self.now = self.now.replace(hour=hour)
+                raw.update(session=session, time="2026-12-01 " + stamp)
+                point = self.valuations([self.etf])["listed"]["intraday"]
+                self.assertEqual(point["status"], "closed")
+                self.assertEqual(point["session"], session)
+                self.assertFalse(point["stale"])
+
+    def test_undated_market_price_cannot_replace_dated_close(self):
+        raw = self.quotes(["sh510330"])["sh510330"]
+        raw.update(asOf=None, price=999)
+        self.quotes = lambda syms: {symbol: raw for symbol in syms}
+        point = self.valuations([self.etf])["listed"]["intraday"]
+        self.assertEqual(point["status"], "fallback")
+        self.assertEqual(point["price"], 4.2)
 
     def test_proxy_uses_exact_baseline_and_separate_previous(self):
         row = self.valuations([self.fund])["otc"]

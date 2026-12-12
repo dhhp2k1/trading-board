@@ -23,9 +23,10 @@ let MINI = new URLSearchParams(location.search).has("mini");   // 小窗模式�
 let state = load();
 let quotes = {};
 let timer = null;
-let watchQuoteRequest = 0;
-let watchQuoteCompleted = 0;
-let watchQuoteSnapshot = null;
+const quoteIssues = new Map();
+const quoteInflight = new Map();
+const quoteSequence = new Map();
+let quoteRequestId = 0;
 
 const LS_QUOTES_KEY = "board.cache.quotes.v1";
 const LS_SPARKS_KEY = "board.cache.sparks.v1";
@@ -36,14 +37,19 @@ function hydrateQuotesCache() {
   try {
     const raw = JSON.parse(localStorage.getItem(LS_QUOTES_KEY));
     if (!raw || !raw.ts || Date.now() - raw.ts > CACHE_MAX_AGE_MS || typeof raw.quotes !== "object") return;
-    Object.assign(quotes, raw.quotes);
+    for (const s of allSymbols()) {
+      const q = raw.quotes[s];
+      if (!validPrice(q) || !cacheableQuote(q)) continue;
+      quotes[s] = q;
+      quoteIssues.set(s, { state: "stale", reason: "本地缓存，等待行情核对" });
+    }
   } catch {}
 }
 function flushQuotesCache() {
   if (quotesSaveTimer) { clearTimeout(quotesSaveTimer); quotesSaveTimer = null; }
   try {
     const keep = {};
-    for (const s of allSymbols()) if (quotes[s] && !quotes[s].error) keep[s] = quotes[s];
+    for (const s of allSymbols()) if (validPrice(quotes[s]) && cacheableQuote(quotes[s])) keep[s] = quotes[s];
     localStorage.setItem(LS_QUOTES_KEY, JSON.stringify({ ts: Date.now(), quotes: keep }));
   } catch {}
 }
@@ -125,8 +131,6 @@ const displayDate = (s) => String(s ?? "").replace(/^(\d{4})[-/](\d{2})[-/](\d{2
 
 /* ---------- 行情刷新 ---------- */
 let holdingSymbols = [];
-let refreshInflight = null;
-let refreshInflightKey = "";
 function ovList() { return ((state.ovMap || {})[state.selected]) || []; }
 function allSymbols() {
   const set = new Set(tickerItems().map((t) => t[0]));
@@ -137,53 +141,181 @@ function allSymbols() {
   return [...set];
 }
 
-function refresh() {
-  const syms = allSymbols();
-  const key = syms.join(",");
-  if (refreshInflight && refreshInflightKey === key) return refreshInflight;
-  const request = ++watchQuoteRequest;
-  const group = state.group;
-  const run = (async () => {
-    try {
-      const r = await fetch("/api/quotes?s=" + encodeURIComponent(key));
-      const data = await r.json();
-      const prev = quotes;
-      if (request > watchQuoteCompleted) {
-        watchQuoteCompleted = request;
-        watchQuoteSnapshot = r.ok ? { group, quotes: data } : null;
-      }
-      quotes = Object.assign({}, quotes, data);
-      renderTicker();
-      renderWatch(prev);
-      window.dispatchEvent(new CustomEvent("board:quotes"));
-      renderDetail();
-      patchLastBar();
-      if (ovList().length) renderOvChips();
-      scheduleSaveQuotes();
-      $("#status").textContent = "已更新 " + new Date().toLocaleTimeString("zh-CN", { hour12: false }) + " · 报价：腾讯（A股/港股）、雅虎（美股/全球） · K线：东方财富，失败时回退腾讯/雅虎";
-    } catch (e) {
-      if (request > watchQuoteCompleted) {
-        watchQuoteCompleted = request;
-        watchQuoteSnapshot = null;
-        notifyGroupBrief(state.groups[state.group] || []);
-      }
-      $("#status").textContent = "刷新失败：" + e;
-    } finally {
-      if (refreshInflight === run) {
-        refreshInflight = null;
-        refreshInflightKey = "";
-      }
-    }
-  })();
-  refreshInflight = run;
-  refreshInflightKey = key;
-  return run;
+const HEALTH_LABELS = { ok: "正常", closed: "休市", delayed: "延时", stale: "滞后",
+  missing: "缺报", error: "失败", unknown: "待核" };
+const quoteClock = new Intl.DateTimeFormat("zh-CN", { timeZone: "Asia/Shanghai", hour12: false,
+  month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit" });
+function quoteAsOf(q) {
+  // 旧版本只有 timestamp（秒）。新接口的显式 null 表示源时间未通过校验。
+  const ms = q?.asOf === undefined && Number.isFinite(q?.timestamp) ? q.timestamp * 1000 : q?.asOf;
+  return Number.isFinite(ms) && ms > 0 && ms < 8640000000000000 ? ms : null;
+}
+function validPrice(q) { return !q?.error && Number.isFinite(q?.price) && q.price > 0; }
+function cacheableQuote(q) {
+  const asOf = quoteAsOf(q);
+  return asOf && asOf <= Date.now() + 30000 && Date.now() - asOf <= CACHE_MAX_AGE_MS;
+}
+function quoteHealth(s) {
+  const q = quotes[s], asOf = quoteAsOf(q);
+  const info = { asOf, source: q?.source || "", session: q?.session || "unknown" };
+  const issue = quoteIssues.get(s);
+  if (issue) return { ...info, ...issue };
+  if (!q) return { ...info, state: "unknown", reason: "等待报价" };
+  if (q.stale) return { ...info, state: "stale", reason: q.reason || "沿用上次报价" };
+  if (!asOf) return { ...info, state: "unknown", reason: "缺少行情时间" };
+  if (q.delayed) return { ...info, state: "delayed", reason: q.reason || "数据源提供延时报价" };
+  if (q.session === "break" || q.session === "closed") {
+    return { ...info, state: "closed", reason: q.session === "break" ? "午休" : "休市" };
+  }
+  if (Date.now() - asOf > (s.startsWith("yf:") ? 180000 : 60000)) {
+    return { ...info, state: "stale", reason: "行情时间滞后" };
+  }
+  return { ...info, state: "ok", reason: q.reason || "" };
+}
+function quoteLabel(info) {
+  const rest = info.session === "break" ? "午休" : info.session === "closed" ? "休市" : "";
+  if (rest && info.state === "delayed") return rest + "·延时";
+  return info.state === "closed" && rest ? rest : HEALTH_LABELS[info.state];
+}
+function quoteCaption(info) {
+  return [quoteLabel(info), info.source, info.asOf && quoteClock.format(info.asOf)].filter(Boolean).join(" · ");
+}
+function quoteHint(info) {
+  const detail = info.reason !== quoteLabel(info) ? info.reason : "";
+  return [quoteCaption(info), detail, info.asOf && ["error", "missing"].includes(info.state) && "保留上次报价"]
+    .filter(Boolean).join(" · ");
+}
+function quoteBadge(info) {
+  if (info.state === "ok") return "";
+  return `<small class="muted" title="${watchText(quoteHint(info))}">${quoteLabel(info)}</small>`;
+}
+function renderQuoteStatus() {
+  const counts = {}, issues = [];
+  for (const s of allSymbols()) {
+    const info = quoteHealth(s);
+    counts[info.state] = (counts[info.state] || 0) + 1;
+    if (!["ok", "closed"].includes(info.state)) issues.push(displayCode(s) + " · " + quoteHint(info));
+  }
+  const status = $("#status");
+  status.textContent = "报价 " + Object.keys(HEALTH_LABELS).filter(k => counts[k])
+    .map(k => HEALTH_LABELS[k] + " " + counts[k]).join(" · ");
+  status.title = issues.join("\n") || "时间取自行情源，按北京时间显示";
 }
 
+// 所有行情入口共用逐标的顺序检查。批次缺项或失败保留旧价，但立即标明原因。
+function applyQuoteBatch(symbols, request, data, failure) {
+  const prev = quotes;
+  const next = { ...quotes };
+  const changed = [];
+  for (const s of symbols) {
+    if (request < (quoteSequence.get(s) || 0)) continue;
+    quoteSequence.set(s, request);
+    changed.push(s);
+    const q = data?.[s], asOf = quoteAsOf(q), prior = quoteAsOf(prev[s]);
+    if (failure || q?.error) {
+      quoteIssues.set(s, { state: "error", reason: failure || String(q.error) });
+    } else if (!q || !validPrice(q) || (q.symbol && q.symbol !== s)) {
+      quoteIssues.set(s, { state: "missing", reason: !q ? "本次未返回报价" : "报价无效" });
+    } else if (asOf > Date.now() + 30000 || (prior && (!asOf || asOf < prior))) {
+      quoteIssues.set(s, { state: "stale", reason: "行情时间异常，已忽略该笔报价" });
+    } else {
+      next[s] = q;
+      quoteIssues.delete(s);
+    }
+  }
+  if (!changed.length) return;
+  quotes = next;
+  scheduleSaveQuotes();
+  renderQuoteStatus();
+  window.dispatchEvent(new CustomEvent("board:quotes", { detail: { symbols: changed } }));
+  const included = new Set(changed);
+  if (tickerItems().some(([s]) => included.has(s))) renderTicker();
+  if ((state.groups[state.group] || []).some(s => included.has(s))) renderWatch(prev);
+  if (included.has(state.selected)) {
+    renderDetail();
+    if (quoteHealth(state.selected).state === "ok") patchLastBar();
+  }
+  if (ovList().some(s => included.has(s))) renderOvChips();
+}
+
+async function fetchQuoteBatch(job) {
+  const { symbols, mode } = job;
+  const request = ++quoteRequestId;
+  const controller = job.controller = typeof AbortController === "function" ? new AbortController() : null;
+  const timeoutMs = symbols[0].startsWith("yf:") ? 11000 : 7500;
+  let timerId, data, failure;
+  try {
+    const deadline = new Promise((_, reject) => {
+      timerId = setTimeout(() => {
+        reject(new Error("行情请求超时"));
+        controller?.abort();
+      }, timeoutMs);
+    });
+    const response = fetch("/api/quotes?s=" + encodeURIComponent(symbols.join(",")),
+      { signal: controller?.signal, cache: "no-store", priority: mode === "primary" ? "high" : "low" }).then(r => {
+        if (!r.ok) throw new Error("行情请求失败 HTTP " + r.status);
+        return r.json();
+      });
+    data = await Promise.race([response, deadline]);
+    if (!data || typeof data !== "object" || Array.isArray(data) || data.error) {
+      failure = "行情响应无效";
+    }
+  } catch (e) {
+    failure = e.message || "行情请求失败";
+  } finally {
+    clearTimeout(timerId);
+  }
+  if (!job.cancelled) applyQuoteBatch(symbols, request, data, failure);
+}
+
+function releaseQuoteBatch(job) {
+  for (const s of job.symbols) if (quoteInflight.get(s) === job) quoteInflight.delete(s);
+}
+// 主图与持仓先发。各市场互不等待，重复轮询只复用对应标的的在途请求。
+function requestQuotes(symbols, mode = "direct") {
+  const jobs = new Set(), buckets = { cn: [], hk: [], yf: [] };
+  // 后台每轮只领取空闲名额，不积压队列。下一轮按上次请求顺序轮转，优先没取过的。
+  const slots = { cn: 1, hk: 1, yf: 2 };
+  const background = mode === "background";
+  if (background) {
+    for (const job of new Set(quoteInflight.values())) if (job.mode === mode) slots[job.market]--;
+  }
+  for (const s of new Set(symbols)) {
+    if (!s) continue;
+    if (quoteInflight.has(s)) jobs.add(quoteInflight.get(s).promise);
+    else buckets[s.startsWith("yf:") ? "yf" : s.startsWith("hk") ? "hk" : "cn"].push(s);
+  }
+  for (const [market, list] of Object.entries(buckets)) {
+    const size = market === "yf" ? 12 : 60;
+    if (background && list.length > size) list.sort((a, b) => (quoteSequence.get(a) || 0) - (quoteSequence.get(b) || 0));
+    for (let i = 0; i < list.length; i += size) {
+      if (background && slots[market]-- <= 0) break;
+      const job = { symbols: list.slice(i, i + size), mode, market };
+      job.promise = fetchQuoteBatch(job).finally(() => releaseQuoteBatch(job));
+      for (const s of job.symbols) quoteInflight.set(s, job);
+      jobs.add(job.promise);
+    }
+  }
+  return Promise.all(jobs);
+}
+function refresh({ selectedOnly = false } = {}) {
+  const active = new Set(allSymbols());
+  for (const job of new Set(quoteInflight.values())) {
+    if (job.mode === "direct" || job.symbols.some(s => active.has(s))) continue;
+    job.cancelled = true;
+    job.controller?.abort();
+    releaseQuoteBatch(job);
+  }
+  const priority = new Set([state.selected, ...holdingSymbols]);
+  renderQuoteStatus();
+  if (selectedOnly) return requestQuotes([state.selected], "primary");
+  return Promise.all([requestQuotes(priority, "primary"), requestQuotes([...active].filter(s => !priority.has(s)), "background")]);
+}
 function startTimer() {
   clearInterval(timer);
-  timer = setInterval(() => { if (!document.hidden && !refreshInflight) refresh(); }, state.interval);
+  timer = setInterval(() => { if (!document.hidden) refresh(); }, state.interval);
 }
+document.addEventListener("visibilitychange", () => { if (!document.hidden) refresh(); });
 
 /* ---------- 美股时段判断：常规时段外，美股指数自动换成股指期货（夜盘） ---------- */
 const US_FUT = { "yf:^DJI": ["yf:YM=F", "道指期货"], "yf:^IXIC": ["yf:NQ=F", "纳指期货"], "yf:^GSPC": ["yf:ES=F", "标普期货"],
@@ -208,7 +340,9 @@ function tickerItems() {
 function renderTicker() {
   $("#ticker").innerHTML = tickerItems().map(([s, n, fut]) => {
     const q = quotes[s] || {};
-    return `<div class="tk${fut ? " fut" : ""}" data-s="${s}" title="${fut ? "美股常规时段外，自动显示股指期货（近 24 小时交易）" : ""}"><span class="n">${n}${fut ? "<sup>夜</sup>" : ""}</span>
+    const info = quoteHealth(s);
+    const hint = [fut && "美股常规时段外，自动显示股指期货", quoteHint(info)].filter(Boolean).join(" · ");
+    return `<div class="tk${fut ? " fut" : ""}" data-s="${s}" title="${watchText(hint)}"><span class="n">${info.state === "closed" ? "" : quoteBadge(info)} ${n}${fut ? "<sup>夜</sup>" : ""}</span>
       <span class="p ${cls(q.pct)}">${fmt(q.price)} <small>${pctStr(q.pct)}</small></span></div>`;
   }).join("");
 }
@@ -269,8 +403,9 @@ function watchName(symbol, quote) {
   return label === first && words.length ? label + " · " + code : label;
 }
 function notifyGroupBrief(symbols) {
+  const usable = symbols.filter(s => ["ok", "closed"].includes(quoteHealth(s).state));
   document.dispatchEvent(new CustomEvent("board:watch-quotes", {
-    detail: { symbols, quotes: watchQuoteSnapshot?.group === state.group ? watchQuoteSnapshot.quotes : {},
+    detail: { symbols, quotes: Object.fromEntries(usable.map(s => [s, quotes[s]])),
       reference: state.groupReference },
   }));
 }
@@ -308,7 +443,8 @@ function renderWatch(prev = {}) {
     const flash = p && q.price != null && p.price != null && q.price !== p.price
       ? (q.price > p.price ? "flash-up" : "flash-down") : "";
     const symbol = watchText(s), code = watchText(displayCode(s));
-    const name = watchText((q.error ? "⚠ " : "") + watchName(s, q));
+    const info = quoteHealth(s);
+    const name = watchText(watchName(s, q));
     const fullName = watchText(q.longName || q.name || displayCode(s));
     const price = fmt(q.price);
     const move = q.change == null ? "" : (q.change > 0 ? "+" : "") + fmt(q.change);
@@ -321,6 +457,7 @@ function renderWatch(prev = {}) {
           <button type="button" class="watch-remove" data-del="${symbol}" title="移出当前分组" aria-label="移出 ${code}">×</button>
         </div>
         <div class="watch-meta">
+          ${quoteBadge(info)}
           <span class="watch-code" title="${code}">${code}</span>
           ${extended && premium ? premium : ""}
         </div>
@@ -328,7 +465,7 @@ function renderWatch(prev = {}) {
       </td>
       ${L.spark ? `<td role="cell" class="watch-spark" title="日内走势">${sparkSvg(s, q)}</td>` : ""}
       <td role="cell" class="watch-quote">
-        <div class="watch-price${price.length > 9 ? " long" : ""}" title="${price}">${price}</div>
+        <div class="watch-price${price.length > 9 ? " long" : ""}" title="${price} · ${watchText(quoteHint(info))}">${price}</div>
         ${L.change && move ? `<div class="watch-change ${cls(q.pct)}" title="${move}">${move}</div>` : ""}
       </td>
       <td role="cell" class="watch-performance">
@@ -468,7 +605,7 @@ function renderHeat(list) {
     return `<div class="tile ${s === state.selected ? "sel" : ""}" data-s="${s}" style="background:${bg}">
       <div class="tn" title="${watchText(q.longName || q.name || displayCode(s))}">${watchText(watchName(s, q))}</div>
       <div class="tp">${pctStr(pct)}</div>
-      <div class="tq">${fmt(q.price)}${q.premium != null ? ` · 溢${pctStr(q.premium)}` : ""}</div>
+      <div class="tq">${quoteBadge(quoteHealth(s))} ${fmt(q.price)}${q.premium != null ? ` · 溢${pctStr(q.premium)}` : ""}</div>
       ${sparkSvg(s, q, true)}</div>`;
   }).join("");
 }
@@ -597,12 +734,7 @@ async function mgFetch() {
   const need = mgList().filter((s) => !quotes[s]);
   if (!need.length) return;
   $("#mgSummary").textContent = "正在获取行情…";
-  for (let i = 0; i < need.length; i += 60) {   // 分批查，免得地址过长
-    try {
-      const d = await (await fetch("/api/quotes?s=" + encodeURIComponent(need.slice(i, i + 60).join(",")))).json();
-      Object.assign(quotes, d);
-    } catch (e) { /* 查不到的会显示为无行情 */ }
-  }
+  for (let i = 0; i < need.length; i += 24) await requestQuotes(need.slice(i, i + 24));
   need.forEach((s) => { if (!quotes[s]) quotes[s] = { error: "无数据" }; });
   renderManage();
 }
@@ -1290,7 +1422,7 @@ function addOverlay(sym) {
   if (!sym || ovList().includes(sym) || sym === state.selected) return;
   if (ovList().length >= 5) return toast("最多叠加 5 个");
   setOvList([...ovList(), sym]);
-  if (!quotes[sym]) fetch("/api/quotes?s=" + encodeURIComponent(sym)).then((r) => r.json()).then((d) => { Object.assign(quotes, d); renderOvChips(); ovLegend(null); }).catch(() => {});
+  if (!quotes[sym]) requestQuotes([sym]).then(() => ovLegend(null));
   if (chartData) renderChart(chartData, false);
 }
 function removeOverlay(sym) {
@@ -1405,7 +1537,7 @@ function select(s, fromEvent = false, opts = {}) {
   if (!fromEvent) clearChartEvent();
   state.selected = s; save();
   renderWatch(); renderDetail(); renderOvChips(); loadChart(true);
-  if (!quotes[s] && !opts.skipRefresh) refresh();
+  if (!opts.skipRefresh) refresh({ selectedOnly: true });
   // 供资讯面板 / Agent 等模块订阅：当前选中的标的变化
   const q = quotes[s] || {};
   window.dispatchEvent(new CustomEvent("board:select", { detail: { symbol: s, name: q.name || displayCode(s), code: displayCode(s) } }));
@@ -1414,6 +1546,7 @@ window.board = {
   get selected() { return state.selected; },
   get period() { return state.period; },
   quote: (s) => quotes[s || state.selected],
+  quoteHealth: (s) => quoteHealth(s || state.selected),
   select,
   selectListedHolding(position) {
     if (MINI || position?.channel !== "场内") return false;
@@ -1429,13 +1562,14 @@ window.board = {
     const next = [...new Set((Array.isArray(list) ? list : [])
       .map((s) => (typeof s === "string" ? normSymbol(s) : null))
       .filter(Boolean))];
-    const changed = next.length !== holdingSymbols.length || next.some((s, i) => s !== holdingSymbols[i]);
+    const previous = new Set(holdingSymbols);
+    const added = next.filter(s => !previous.has(s));
     holdingSymbols = next;
     if (!holdingSymbols.length) return;
     if (document.body.classList.contains("terminal-holdings") && !MINI && look().spark) {
       needSparks(holdingSymbols);
     }
-    if (changed && holdingSymbols.some((s) => !quotes[s])) refresh();
+    if (added.length) requestQuotes(added, "primary");
   },
   sparkSvg: (symbol) => sparkSvg(symbol, quotes[symbol] || {}, false, "hold"),
   pillStyle(pct) {
@@ -1551,7 +1685,9 @@ function renderDetail() {
   window.dispatchEvent(new CustomEvent("board:quote", { detail: { symbol: s, quote: live } }));
   $("#cName").textContent = live.name || displayCode(s);
   $("#cAdd").classList.toggle("show", !!s && !(state.groups[state.group] || []).includes(s));
-  $("#cCode").textContent = displayCode(s);
+  const info = quoteHealth(s);
+  $("#cCode").textContent = displayCode(s) + " · " + quoteCaption(info);
+  $("#cCode").title = $("#cPrice").title = quoteHint(info);
   $("#cPrice").textContent = fmt(live.price); $("#cPrice").className = "big";
   $("#cPct").textContent = live.change != null ? `${live.change > 0 ? "+" : ""}${fmt(live.change)}  ${pctStr(live.pct)}` : "";
   $("#cPct").className = "";
@@ -1559,7 +1695,7 @@ function renderDetail() {
   const q = daily ? { ...live, ...daily, ext: null } : live;
   const currency = q.currency || (s.startsWith("hk") ? "HKD" : s.startsWith("yf:") ? "" : "CNY");
   const exchange = q.exchange || QUOTE_EXCHANGES[s.slice(0, 2)];
-  const meta = [displayCode(s), exchange, currency, daily && "日K报价"].filter(Boolean).join(" · ");
+  const meta = [displayCode(s), exchange, currency, daily ? "日K报价" : quoteLabel(info), q.source].filter(Boolean).join(" · ");
   const rows = [["今开", fmt(q.open)], ["最高", fmt(q.high)], ["最低", fmt(q.low)], ["昨收", fmt(q.prevClose)],
     ["成交量", fmt(q.volume, 0)]];
   if (q.fundType) {
@@ -1580,8 +1716,8 @@ function renderDetail() {
       ${change || q.pct != null ? `<span class="quote-change ${cls(q.pct ?? q.change)}"><span>${change}</span><span>${pctStr(q.pct)}</span></span>` : ""}</div>
     <div class="quote-meta"><span>${quoteText(meta)}</span>${q.time ? `<time title="${daily ? "日K日期" : "行情时间"}">${quoteText(q.time)}</time>` : ""}</div>
     <dl class="quote-grid">${fields}</dl>
-    ${q.error && !daily ? `<p class="quote-error down">${quoteText(q.error)}</p>` : ""}`;
-  quote.title = daily ? (q.source ? `日K来源：${q.source}` : "") : (q.source ? `行情来源：${q.source}` : "");
+    ${info.reason && info.state !== "closed" ? `<p class="quote-error muted">${quoteText(info.reason)}</p>` : ""}`;
+  quote.title = daily ? (q.source ? `日K来源：${q.source}` : "") : quoteHint(info);
   updateQuoteHistory(s);
 }
 
@@ -1974,7 +2110,7 @@ document.addEventListener("contextmenu", (e) => {
 });
 // F5 刷新数据而不是整页刷新
 document.addEventListener("keydown", (e) => {
-  if (e.key === "F5") { e.preventDefault(); refresh(); klineCache.delete(kkey(state.selected, state.period)); loadChart(false); toast("已刷新"); }
+  if (e.key === "F5") { e.preventDefault(); refresh(); klineCache.delete(kkey(state.selected, state.period)); loadChart(false); toast("正在刷新行情…"); }
   if (e.key === "Home" && !e.target.closest("input, textarea")) chart?.scrollToRealTime();
 });
 

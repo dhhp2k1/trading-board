@@ -146,6 +146,57 @@ class PortfolioApiTests(TestCase):
         self.assertIsNone(market["periodPnl"])
         self.assertEqual(result["summary"]["intraday"]["periodComparable"], 0)
 
+    def test_intraday_coverage_weights_cost_and_excludes_unreliable_pnl(self):
+        now = datetime(2026, 12, 1, 10, tzinfo=BJ)
+        for i in range(1, 6):
+            self.ledger.mutate("transactions", {
+                "asset": {"id": str(i), "symbol": f"sh60000{i}", "channel": "场内"},
+                "date": "2026-11-27", "side": "buy", "shares": i, "price": 10,
+            })
+        quotes = {f"sh60000{i}": {
+            "asOf": int(now.timestamp() * 1000), "session": "open", "source": "行情",
+            "price": 12, "prevClose": 10, "delayed": i == 2, "stale": i == 3,
+        } for i in range(1, 4)}
+        bars = {f"sh60000{i}": {"day": [["2026-11-30", 10, 10]]} for i in range(1, 5)}
+        with (
+            patch("portfolio_api.datetime") as clock,
+            patch("server.get_quotes", return_value=quotes),
+            patch("server.http_get", return_value=json.dumps({"data": bars})),
+        ):
+            clock.now.return_value = now
+            status, snapshot = self.call("GET", "/api/portfolio/snapshot")
+        self.assertEqual(status, 200)
+        basis = snapshot["summary"]["intraday"]
+        self.assertEqual(basis["periodComparable"], 1)
+        self.assertEqual(basis["periodPnl"], 2)
+        self.assertEqual(basis["marketValue"], 12 * 6 + 10 * 4)
+        coverage = basis["coverage"]
+        costs = {"live": 10, "delayed": 20, "stale": 30, "fallback": 40, "missing": 50}
+        self.assertEqual(coverage["statusCosts"], costs)
+        self.assertEqual(coverage["statusCounts"], dict.fromkeys(costs, 1))
+        self.assertEqual(coverage["totalCost"], 150)
+        self.assertEqual(coverage["coveredCost"], 100)
+        self.assertEqual(coverage["comparableCost"], 10)
+        self.assertAlmostEqual(coverage["comparableRatio"], 1 / 15)
+        for key, reason in (("2", "delayed"), ("3", "stale"), ("4", "fallback")):
+            point = snapshot["valuations"][key]["intraday"]
+            self.assertEqual(point["periodReason"], reason)
+            self.assertFalse(point["periodComparable"])
+            self.assertIsNone(point["periodPnl"])
+            self.assertIsNone(point["changePct"])
+
+    def test_coverage_with_zero_cost_never_claims_a_percentage(self):
+        self.ledger.mutate("calibrations", {
+            "asset": {"id": "free", "code": "000001", "channel": "场外"},
+            "date": "2026-11-26", "shares": 1, "avgCost": 0,
+        })
+        with patch("portfolio_market.valuations", return_value={"valuations": {}}):
+            status, snapshot = self.call("GET", "/api/portfolio/snapshot")
+        self.assertEqual(status, 200)
+        coverage = snapshot["summary"]["intraday"]["coverage"]
+        self.assertIsNone(coverage["comparableRatio"])
+        self.assertEqual(coverage["statusCounts"], {"missing": 1})
+
     def test_snapshot_keeps_captured_revision_during_market_fetch(self):
         self.buy("000001", "2026-11-25", 10)
         self.buy("000001", "2026-11-27", 5, 1.1)

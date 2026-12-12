@@ -25,17 +25,21 @@ from concurrent.futures import TimeoutError as FutureTimeout
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 
 import http_pool
+import quote_provider
 
 # 版本戳：每次发版改这里。顶栏会显示，桌面启动器也用它判断后台跑的是不是旧版本
-VERSION = "0.8.50"
+VERSION = "0.8.51"
 CHANNEL = "next"
-BUILD = "2026-12-07 15:35"
+BUILD = "2026-12-13 02:49"
 
 PORT = int(os.environ.get("BOARD_PORT", "8765"))
 ROOT = os.path.dirname(os.path.abspath(__file__))
 UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/130 Safari/537.36"
 POOL = ThreadPoolExecutor(max_workers=32)
 SPARK_POOL = ThreadPoolExecutor(max_workers=24)
+ASIA_QUOTE_POOL = ThreadPoolExecutor(max_workers=6, thread_name_prefix="asia-quote")
+EM_QUOTE_POOL = ThreadPoolExecutor(max_workers=5, thread_name_prefix="em-quote")
+QUOTE_BOOK = quote_provider.QuoteBook()
 BJ_OFF = 8 * 3600  # 图表分钟线的秒数使用北京时间显示坐标
 
 _cache = {}
@@ -109,7 +113,8 @@ def http_get(url, referer=None, encoding="utf-8", timeout=10):
 
 def fnum(x):
     try:
-        return float(x)
+        number = float(x)
+        return number if math.isfinite(number) else None
     except (TypeError, ValueError):
         return None
 
@@ -140,11 +145,11 @@ def tencent_quotes(codes):
                 missing.append(c)
     for i in range(0, len(missing), 60):
         batch = missing[i:i + 60]
-        text = http_get("https://qt.gtimg.cn/q=" + ",".join(batch), encoding="gbk")
+        text = http_get("https://qt.gtimg.cn/q=" + ",".join(batch), encoding="gbk", timeout=2.5)
         parsed = {}
         for m in re.finditer(r'v_(\w+)="([^"]*)"', text):
             code, body = m.group(1), m.group(2).split("~")
-            if len(body) < 35:
+            if len(body) < 35 or code not in batch:
                 continue
             price, prev = fnum(body[3]), fnum(body[4])
             chg = price - prev if price is not None and prev else None
@@ -175,6 +180,7 @@ def tencent_quotes(codes):
                 "timestamp": timestamp,
                 "sparkDay": asia_quote_day(timestamp, opened),
                 "source": "腾讯",
+                "_delay": 900 if code.startswith("hk") else 0,
             }
             # 场内基金：腾讯第 77/78/81 项分别是 溢价率%、实时 IOPV（参考净值）、上一交易日单位净值
             if len(body) > 81 and body[61] in ("ETF", "LOF"):
@@ -190,13 +196,17 @@ def tencent_quotes(codes):
             ts_now = time.time()
             with _cache_lock:
                 for k, v in parsed.items():
-                    _cache[("tq", k)] = (ts_now, v)
+                    old = _cache.get(("tq", k))
+                    stamp = v.get("timestamp")
+                    if (stamp and stamp <= ts_now + 30 and (v["price"] or 0) > 0
+                            and (not old or (old[1].get("timestamp") or 0) <= stamp)):
+                        _cache[("tq", k)] = (ts_now, v)
             out.update(parsed)
     return out
 
 
 # ---------------- 雅虎：美股 / 全球指数 ----------------
-def yahoo_chart(sym, rng, interval, prepost=False, period1=None, period2=None):
+def yahoo_chart(sym, rng, interval, prepost=False, period1=None, period2=None, *, timeout=6):
     # 兼容自选和指数条里保存的旧代码；雅虎使用 ^VIX 表示波动率指数。
     if sym.upper() == "VIX":
         sym = "^VIX"
@@ -205,7 +215,7 @@ def yahoo_chart(sym, rng, interval, prepost=False, period1=None, period2=None):
             f"?{win}&interval={interval}&includePrePost={'true' if prepost else 'false'}")
     for host in ("query1.finance.yahoo.com", "query2.finance.yahoo.com"):
         try:
-            data = json.loads(http_get("https://" + host + path, timeout=6))
+            data = json.loads(http_get("https://" + host + path, timeout=timeout))
             results = (data.get("chart") or {}).get("result") or []
             if results and isinstance(results[0], dict) and results[0].get("meta"):
                 return results[0]
@@ -242,7 +252,8 @@ def us_group_reference(symbol, china_day):
 
 
 def yahoo_quote(sym):
-    r = cached_swr(("yq", sym), 5, 180, lambda: yahoo_chart(sym, "1d", "1m", prepost=True))
+    # The quote path must observe a failed refresh, not treat a stale sparkline cache as a new quote.
+    r = cached(("yq", sym), 5, lambda: yahoo_chart(sym, "1d", "1m", prepost=True, timeout=3.5))
     meta = r["meta"]
     price = meta.get("regularMarketPrice")
     prev = meta.get("previousClose") or meta.get("chartPreviousClose")
@@ -275,6 +286,8 @@ def yahoo_quote(sym):
         "exchange": meta.get("fullExchangeName") or meta.get("exchangeName"),
         "type": meta.get("instrumentType"),
         "source": "雅虎",
+        "_start": start, "_end": end,
+        "_delay": max(0, fnum(meta.get("exchangeDataDelayedBy")) or 0) * 60,
     }
     # 美股盘前 / 盘后：取常规交易时段之后的最后一笔成交
     if meta.get("hasPrePostMarketData") and price:
@@ -290,34 +303,45 @@ def yahoo_quote(sym):
     return q
 
 
-def em_hk_quotes(codes):
-    """港股实时行情（东方财富，比腾讯的 15 分钟延时更及时）。"""
-    if _em_breaker.is_open("eastmoney"):
+def _em_quote(code):
+    secids = em_secids(code)
+    if not secids:
+        return None
+    sid = secids[0]
+    params = {"secid": sid, "fltt": 2, "fields": "f43,f44,f45,f46,f47,f48,f57,f58,f60,f86,f169,f170"}
+    url = "https://push2.eastmoney.com/api/qt/stock/get?" + urllib.parse.urlencode(params, safe=",")
+    payload = json.loads(http_get(url, referer=EM_REF, timeout=2))
+    data = payload.get("data") or {}
+    if payload.get("rc") != 0 or data.get("f57") != sid.split(".", 1)[1]:
+        return None
+    price, t = fnum(data.get("f43")), fnum(data.get("f86"))
+    if not price or price <= 0 or not t or t <= 0 or t > time.time() + 30:
+        return None
+    opened = fnum(data.get("f46"))
+    return {
+        "symbol": code, "name": data.get("f58"), "price": price, "prevClose": fnum(data.get("f60")),
+        "open": opened, "high": fnum(data.get("f44")), "low": fnum(data.get("f45")),
+        "change": fnum(data.get("f169")), "pct": fnum(data.get("f170")),
+        "volume": fnum(data.get("f47")), "amount": fnum(data.get("f48")),
+        "time": time.strftime("%Y-%m-%d %H:%M:%S", time.gmtime(t + BJ_OFF)),
+        "timestamp": t, "sparkDay": asia_quote_day(t, opened), "source": "东方财富",
+    }
+
+
+def em_quotes(codes):
+    """港股主源、沪深京备用源。独立限流和总超时，单只异常不会丢掉全批。"""
+    if _em_breaker.is_open("quote") or not codes:
         return {}
-    sid2code = {}
-    for c in codes:
-        sids = em_secids(c)
-        if sids:
-            sid2code[sids[0]] = c
-    if not sid2code:
-        return {}
-    data = em_get("/api/qt/ulist.np/get", {
-        "fltt": 2, "secids": ",".join(sid2code),
-        "fields": "f2,f3,f4,f5,f12,f13,f14,f15,f16,f17,f18,f124"}, tries=1)
+    jobs = {EM_QUOTE_POOL.submit(_em_quote, c): c for c in codes}
+    done, pending = wait(jobs, timeout=2)
+    for task in pending:
+        task.cancel()
     out = {}
-    for it in (data or {}).get("diff") or []:
-        code = sid2code.get(f"{it.get('f13')}.{it.get('f12')}")
-        if not code or not isinstance(it.get("f2"), (int, float)):
-            continue
-        t = fnum(it.get("f124")) or None
-        out[code] = {
-            "symbol": code, "name": it.get("f14"), "price": it["f2"], "prevClose": fnum(it.get("f18")),
-            "open": fnum(it.get("f17")), "high": fnum(it.get("f15")), "low": fnum(it.get("f16")),
-            "change": fnum(it.get("f4")), "pct": fnum(it.get("f3")), "volume": fnum(it.get("f5")),
-            "time": time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(t)) if t else "",
-            "timestamp": t, "sparkDay": asia_quote_day(t, fnum(it.get("f17"))),
-            "source": "东方财富",
-        }
+    for task in done:
+        if task.exception() is None and task.result():
+            out[jobs[task]] = task.result()
+    if not out and all(task.exception() is not None for task in done):
+        _em_breaker.record_failure("quote", cooldown=15)
     return out
 
 
@@ -335,28 +359,31 @@ def quote_iopv_estimates(provider):
     return {}
 
 
+def _mainland_quotes(codes):
+    return quote_provider.asia_batch(codes, tencent_quotes, em_quotes)
+
+
+def _hongkong_quotes(codes):
+    return quote_provider.asia_batch(codes, em_quotes, tencent_quotes)
+
+
+def _world_quote(codes):
+    symbol, = codes
+    return {symbol: yahoo_quote(symbol[3:])}
+
+
 def get_quotes(symbols):
-    tc = [s for s in symbols if not s.startswith("yf:")]
-    yf = [s[3:] for s in symbols if s.startswith("yf:")]
-    out = {}
-    fut_t = POOL.submit(tencent_quotes, tc)
-    futs = {s: POOL.submit(yahoo_quote, s) for s in yf}
-    hk = [s for s in tc if s.startswith("hk")]
-    fut_hk = POOL.submit(em_hk_quotes, hk) if hk else None
-    try:
-        out.update(fut_t.result())
-    except Exception as e:  # noqa: BLE001
-        print("腾讯行情失败:", e, file=sys.stderr)
-    if fut_hk:
-        try:
-            out.update(fut_hk.result())  # 港股用东财实时价覆盖腾讯延时价
-        except Exception as e:  # noqa: BLE001
-            print("东财港股行情失败，沿用腾讯延时价:", e, file=sys.stderr)
-    for s, f in futs.items():
-        try:
-            out["yf:" + s] = f.result()
-        except Exception as e:  # noqa: BLE001
-            out["yf:" + s] = {"symbol": "yf:" + s, "name": s, "error": str(e)}
+    symbols = list(dict.fromkeys(symbols))
+    world = [s for s in symbols if s.startswith("yf:")]
+    batches = []
+    for group, loader in (
+        ([s for s in symbols if not s.startswith(("hk", "yf:"))], _mainland_quotes),
+        ([s for s in symbols if s.startswith("hk")], _hongkong_quotes),
+    ):
+        for start in range(0, len(group), 60):
+            batches.append((ASIA_QUOTE_POOL, group[start:start + 60], loader))
+    batches.extend((POOL, [s], _world_quote) for s in world)
+    out = QUOTE_BOOK.read(batches, timeout=8 if world else 5)
     if any(q.get("fundType") == "ETF" for q in out.values()):
         try:
             import etf_peers

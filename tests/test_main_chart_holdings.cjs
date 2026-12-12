@@ -155,7 +155,7 @@ test('holdings refresh updates cells without moving hovered or focused rows', ()
     const summary = { ready: true, basis: 'intraday' };
     const loadError = '';
     let positions = [
-      { id: 'a', name: 'A', code: '513500', symbol: 'sh513500', channel: '场内', weight: 60, changePct: -0.78, dailyPnl: -120 },
+      { id: 'a', name: 'A', code: '513500', symbol: 'sh513500', channel: '场内', weight: 60, changePct: -0.78, dailyPnl: -120, snapshotQuote: { price: 2.51, premium: 0.26, info: '腾讯 · 10:02:03' } },
       { id: 'b', name: 'B', code: '021778', channel: '场外', qdii: true, weight: 40, changePct: null, confirmedChangePct: 0.86, navDate: '2026-12-03', dailyPnl: null },
     ];
     let sortKey = 'metric', sortOrder = -1, metric = 'weight', pointerInRows = false;
@@ -177,7 +177,13 @@ test('holdings refresh updates cells without moving hovered or focused rows', ()
   assert.equal(a.cells[1].innerHTML, '<svg data-sym="sh513500"></svg>');
   assert.equal(b.cells[1].innerHTML, '');
   assert.equal(a.cells[2].children[0].classList.contains('pill'), true);
-  assert.equal(a.cells[2].children[1].textContent, '溢+0.12%');
+  assert.equal(a.cells[2].children[1].textContent, '溢+0.26%');
+  assert.equal(a.cells[2].children[0].title, '腾讯 · 10:02:03');
+  run('positions[0].snapshotQuote.premium = null; renderPositions()');
+  assert.equal(a.cells[2].children[1].textContent, '2.510');
+  run("positions[0].snapshotQuote.warning = '滞后'; renderPositions()");
+  assert.equal(a.cells[0].children[1].children[1].textContent, '滞后');
+  run("positions[0].snapshotQuote.warning = ''; renderPositions()");
   assert.equal(b.cells[2].children[0].classList.contains('confirmed-fallback'), true);
   assert.equal(b.cells[2].children[0].classList.contains('pill'), false);
   assert.equal(b.cells[2].children[0].textContent, '+0.86%');
@@ -281,6 +287,12 @@ test('holdings refresh updates cells without moving hovered or focused rows', ()
   assert.equal(rows.rows.length, 3);
   assert.equal(rows.rows[1].cells[1].innerHTML, '<svg data-sym="sh513500"></svg>');
   assert.equal(rows.rows[2].cells[1].innerHTML, '');
+  run("positions[1].changePct = null; positions[1].dailyPnl = null; positions[1].snapshotQuote = { warning: '滞后', info: '源时间滞后' }; renderPositions(true)");
+  assert.equal(spGroup.cells[2].children[0].textContent, '—');
+  assert.equal(spGroup.cells[3].children[1].textContent, '');
+  assert.equal(spGroup.cells[0].children[1].children[1].textContent, '1 项待核');
+  run("positions[1].changePct = 1; positions[1].periodEndDate = '2026-12-02'; renderPositions(true)");
+  assert.equal(spGroup.cells[2].children[0].textContent, '—');
 });
 
 test('Ctrl+wheel scales the main chart at the pointer without changing board zoom', () => {

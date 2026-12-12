@@ -387,6 +387,57 @@ test('a hidden iframe reads once, uses server periods and switches basis without
   assert.match(run("document.getElementById('holdings-tbody').innerHTML"), /aria-current="true"/);
 });
 
+test('quote ticks publish one coherent market snapshot, protect edits and mask cost distribution', async () => {
+  let calls = 0;
+  const price = { price: 2, marketValue: 20, changePct: 2, method: 'market', status: 'live',
+    source: '腾讯', asOf: 1796608800000, periodComparable: true, periodPnl: 2, periodStartValue: 18 };
+  const data = {
+    revision: 1, valuedAt: '2026-12-07T10:00:01+08:00',
+    holdings: ['a', 'b'].map(id => ({ id, channel: '场内', code: id, name: id, shares: 10, avgCost: 1.5 })),
+    valuations: {
+      a: { intraday: price, etfMeta: { premium: 0.2 }, confirmed: { ...price, price: 1.9, status: 'confirmed', method: 'nav' } },
+      b: { intraday: { ...price, status: 'stale', stale: true, periodReason: 'stale', periodComparable: false, changePct: null } }
+    },
+    summary: { intraday: { coverage: { covered: 2, total: 2, totalCost: 30, coveredCost: 30,
+      fallbackIds: [], dates: ['2026-12-07'], statusCounts: { live: 1, stale: 1 }, statusCosts: { live: 15, stale: 15 } },
+      marketValue: 40, periodComparable: 1, periodPnl: 2, periods: [] } }
+  };
+  const run = cockpit('?embed=1&privacy=0', { hidden: true, call: async () => { calls++; return structuredClone(data); } });
+  await run('snapshotRequest.promise');
+  const last = () => run.messages.at(-1).data;
+  assert.match(last().coverageText, /全仓成本 · 行情 50% · 滞后 50%/);
+  assert.equal(last().positions[0].snapshotQuote.premium, 0.2);
+  assert.equal(last().positions[1].dailyPnl, null);
+  assert.equal(last().positions[1].snapshotQuote.warning, '滞后');
+  assert.match(run("document.getElementById('kpi-strip').innerHTML"), /可比部分/);
+  const tick = { type: 'portfolio-quotes' };
+  run.receive(tick, { origin: 'https://elsewhere.example' });
+  run('state.inlineCalibrate = true');
+  run.receive(tick);
+  assert.equal(calls, 1);
+  run('state.inlineCalibrate = false');
+  data.valuations.a.intraday.price = 2.3;
+  data.valuedAt = '2026-12-07T10:00:04+08:00';
+  run.receive(tick);
+  run.receive(tick);
+  await run('snapshotRequest.promise');
+  assert.equal(calls, 2);
+  assert.equal(last().positions[0].snapshotQuote.price, 2.3);
+  data.valuedAt = '2026-12-07T10:00:00+08:00';
+  data.valuations.a.intraday.price = 1.7;
+  run.receive(tick);
+  await run('snapshotRequest.promise');
+  assert.match(last().error, /估值时间倒退/);
+  assert.equal(last().positions[0].snapshotQuote.price, 2.3);
+  run.receive({ type: 'portfolio-settings', privacy: true });
+  assert.match(last().coverageText, /行情 1项 · 滞后 1项/);
+  assert.doesNotMatch(last().coverageText, /%/);
+  run("state.valuationBasis = 'confirmed'; renderAll()");
+  assert.equal(last().positions[0].snapshotQuote.premium, null);
+  run.receive(tick);
+  assert.equal(calls, 3);
+});
+
 test('standalone boots a snapshot and preserves the last complete result on a stale refresh', async () => {
   const run = cockpit('', { call: async () => ({
     holdings: [], valuations: {}, revision: 3, valuedAt: '2026-12-02T11:00:00+08:00',

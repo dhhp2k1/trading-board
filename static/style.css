@@ -108,6 +108,8 @@ main { flex: 1; display: grid; grid-template-columns: min(var(--leftW, 27rem), 4
 @keyframes fd { from { background: rgba(38,208,124,.35); } }
 
 /* 图表 */
+#center > .panel-heading { flex-wrap: wrap; height: auto; min-height: 2rem; row-gap: .2rem; padding-block: .25rem; }
+#center #cCode { display: inline; font-size: .87rem; order: 2; margin-left: auto; max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
 #cName { color: #000; min-width: 0; overflow: hidden; text-overflow: ellipsis; } #cCode { color: var(--ph-muted) !important; }
 .big { font-size: 1.12rem; color: #000; }
 #cPct.up, #cPrice.up, #cPct.down, #cPrice.down { color: #000; }

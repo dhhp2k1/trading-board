@@ -86,7 +86,8 @@ body.wl-nospark #terminalHoldings :is(.holding-spark-head, .holding-spark) { dis
 .holding-metric-main:not(.up, .down) { color: var(--white); }
 body.wl-dense #terminalHoldings tbody tr { min-height: 3.05rem; padding-block: .18rem; }
 body.wl-dense #terminalHoldings .holding-spark .sp { height: 1.12rem; }
-#terminalHoldingStatus { margin: .5rem .65rem; color: var(--watch-quiet); }
+#terminalHoldingStatus { margin: 0; padding: .4rem .65rem; font-size: .85rem; color: var(--watch-quiet); border-bottom: 1px solid var(--line); }
+.holding-badge.holding-warning { color: var(--head); border-color: currentColor; }
 #terminalHoldingStatus:empty { display: none; }
 
 @container (max-width: 21rem) {

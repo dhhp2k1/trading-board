@@ -3,6 +3,10 @@
 const portfolioApi = {
   async call(path = '', payload) {
     const options = { cache: 'no-store' };
+    // Do not leave a hung read blocking all subsequent quote ticks. Never abort writes.
+    if (path === '/snapshot' && payload === undefined && typeof globalThis.AbortSignal?.timeout === 'function') {
+      options.signal = AbortSignal.timeout(12000);
+    }
     if (payload !== undefined) {
       options.method = 'POST';
       options.headers = { 'Content-Type': 'application/json' };

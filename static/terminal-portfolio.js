@@ -138,7 +138,7 @@
       const val = getter(item);
       if (Number.isFinite(val)) valid.push([item, val]);
     }
-    if (!valid.length) return null;
+    if (!valid.length || valid.length !== items.length) return null;
     const weighted = valid.filter(([item]) => Number.isFinite(item.weight) && item.weight > 0);
     if (weighted.length === valid.length) {
       const totalW = weighted.reduce((sum, [item]) => sum + item.weight, 0);
@@ -150,7 +150,7 @@
 
   function aggregateDailyPnl(items) {
     const comparable = items.filter((item) => Number.isFinite(item.dailyPnl));
-    if (!comparable.length) return null;
+    if (comparable.length !== items.length || !comparable.length) return null;
     const periods = new Set(comparable.map((item) => (item.periodStartDate || "") + "/" + (item.periodEndDate || "")));
     return periods.size <= 1 ? comparable.reduce((sum, item) => sum + item.dailyPnl, 0) : null;
   }
@@ -177,12 +177,13 @@
       const weights = items.map((item) => item.weight).filter(Number.isFinite);
       const totalWeight = weights.length ? weights.reduce((sum, w) => sum + w, 0) : null;
       const totalDailyPnl = aggregateDailyPnl(items);
-      const changePct = aggregatePct(items, (item) => item.changePct);
-      const confirmedChangePct = changePct == null ? aggregatePct(items, confirmedReturnPct) : null;
+      const singlePeriod = new Set(items.map(item =>
+        (item.periodStartDate || "") + "/" + (item.periodEndDate || item.valuationDate || ""))).size === 1;
+      const changePct = singlePeriod ? aggregatePct(items, (item) => item.changePct) : null;
+      const singleNavDay = new Set(items.map(item => item.navDate)).size === 1;
+      const confirmedChangePct = changePct == null && singleNavDay ? aggregatePct(items, confirmedReturnPct) : null;
       const navDates = items.map((item) => item.navDate).filter(Boolean).sort();
       const latestNavDate = navDates.at(-1) || "";
-      const listedItems = items.filter((item) => item.channel === "场内")
-        .sort((a, b) => (Number.isFinite(b.weight) ? b.weight : -1) - (Number.isFinite(a.weight) ? a.weight : -1));
       const allOtc = items.every((item) => item.channel === "场外");
       const hasOtc = items.some((item) => item.channel === "场外");
       const hasQdii = items.some((item) => item.qdii);
@@ -204,7 +205,6 @@
         confirmedChangePct,
         navDate: latestNavDate,
         allOtc,
-        leadListed: listedItems[0] || null,
         badgeText,
         sortVal,
         children,
@@ -255,7 +255,7 @@
         message(subEl, board.formatPrice(quote.price));
         subEl.classList.toggle("up", false);
         subEl.classList.toggle("down", false);
-        subEl.title = "最新价";
+        subEl.title = quote.info || "估值价";
       } else {
         message(subEl, "");
         subEl.classList.toggle("up", false);
@@ -319,7 +319,7 @@
     if (left.hidden) return;
     const visible = filteredPositions();
     message(status, loadError || (!summary?.ready ? "正在读取持仓…"
-      : visible.length ? "" : channelFilter.value ? `暂无${channelFilter.value}持仓` : "暂无持仓"));
+      : visible.length ? summary.coverageText || "" : channelFilter.value ? `暂无${channelFilter.value}持仓` : "暂无持仓"));
     const board = typeof window !== "undefined" ? window.board : null;
     const boardLook = board?.look?.() || { spark: true, pill: true, prem: true };
     const hasListed = visible.some((position) => position.channel === "场内");
@@ -361,9 +361,12 @@
         button.setAttribute("aria-expanded", String(expanded));
         button.title = `${entry.groupName}（${entry.items.length} 项）`;
         message(codeEl, `${entry.items.length} 项`);
-        badge.hidden = !entry.badgeText;
-        if (entry.badgeText) message(badge, entry.badgeText);
-        const leadSym = entry.leadListed ? safeListedSymbol(entry.leadListed) : null;
+        const warned = entry.items.filter(p => p.snapshotQuote?.warning);
+        const badgeText = warned.length ? `${warned.length} 项待核` : entry.badgeText;
+        badge.hidden = !badgeText;
+        badge.classList.toggle("holding-warning", !!warned.length);
+        badge.title = warned.map(p => p.name + " · " + p.snapshotQuote.info).join("\n");
+        message(badge, badgeText);
         if (sparkCell.dataset.sparkHtml !== "") {
           sparkCell.dataset.sparkHtml = "";
           sparkCell.innerHTML = "";
@@ -375,11 +378,14 @@
           otc: entry.allOtc,
           navDate: entry.navDate,
           estimate: null,
-          quote: entry.allOtc ? null : (leadSym ? board?.quote?.(leadSym) : null),
+          quote: null,
           board,
           boardLook,
           isConfirmedBasis: summary?.basis === "confirmed",
         });
+        if (entry.changePct == null && !entry.allOtc && !warned.length) {
+          pctEl.title = "组内数据不全或区间不同，展开查看各持仓";
+        }
         renderMetricCell(metricMain, metricSub, entry.weight, entry.dailyPnl);
         continue;
       }
@@ -389,14 +395,17 @@
       row.classList?.toggle?.("holding-otc", otc);
       row.classList?.toggle?.("holding-child", !!entry.child);
       const sym = otc ? null : safeListedSymbol(position);
-      const quote = sym ? board?.quote?.(sym) : null;
+      const quote = position.snapshotQuote;
 
       message(button, position.name || position.code);
       button.title = [position.name, position.code, position.account].filter(Boolean).join(" · ");
       const codeLabel = sym && typeof displayCode === "function" ? displayCode(sym) : position.code;
       message(codeEl, [codeLabel, position.account].filter(Boolean).join(" · "));
-      badge.hidden = !otc;
-      if (otc) message(badge, position.qdii ? "QDII" : "场外");
+      const badgeText = quote?.warning || (otc ? position.qdii ? "QDII" : "场外" : "");
+      badge.hidden = !badgeText;
+      badge.classList.toggle("holding-warning", !!quote?.warning);
+      badge.title = quote?.info || "";
+      message(badge, badgeText);
 
       const nextSpark = !otc && showSpark && sym && board?.sparkSvg ? board.sparkSvg(sym) : "";
       if (sparkCell.dataset.sparkHtml !== nextSpark) {
@@ -417,6 +426,13 @@
         isConfirmedBasis: summary?.basis === "confirmed",
       });
       renderMetricCell(metricMain, metricSub, position.weight, position.dailyPnl);
+      if (quote?.info) {
+        pctEl.title = quote.info;
+        if (!otc && !Number.isFinite(position.changePct) && Number.isFinite(quote.price) && board?.formatPrice) {
+          message(subEl, board.formatPrice(quote.price));
+          subEl.title = quote.info;
+        }
+      }
     }
     markSelectedHolding();
     if (focused?.isConnected && document.activeElement !== focused) focused.focus({ preventScroll: true });
@@ -563,12 +579,13 @@
 
   function renderHoldingDetails(position, otc) {
     const confirmed = otc ? "确认净值" : "确认收盘价";
-    const intraday = otc ? "盘中估算" : "实时行情";
+    const intraday = otc ? "盘中估算" : "场内报价";
     let valuation = summary.basis === "intraday" ? intraday : confirmed;
     if (position.fallback) valuation = "回退至" + confirmed;
     if (position.covered === false) valuation = "暂无可用估值";
     const coverage = position.covered ? "市值已计入" : "市值未计入";
     let comparison = position.comparable ? "期内可比" : "期内不可比";
+    if (position.periodReason === "ledgerDiscontinuity") comparison = "期内有校准或归档，盈亏不可比";
     if (position.comparable && position.period && position.period !== "—") {
       comparison += "（" + position.period + "）";
     }
@@ -579,7 +596,7 @@
       ["本期盈亏", pnl(position.dailyPnl)],
       ["持仓浮盈", pnl(position.pnl)],
       ["份额", amount(position.shares)],
-      ["估值", [valuation, position.valuationDate].filter(Boolean).join(" · ")],
+      ["估值", position.snapshotQuote?.info || [valuation, position.valuationDate].filter(Boolean).join(" · ")],
       ["计入", coverage + " · " + comparison],
     ]);
   }
@@ -712,7 +729,27 @@
     metricHeader.title = showingPnl ? "本期盈亏" : weightLabel();
     renderPositions(true);
   });
-  window.addEventListener("board:quotes", () => { if (!left.hidden) renderPositions(); });
+  // A board tick requests a coherent valuation. Never splice a board price into
+  // an older row or reprice a confirmed NAV. Coalesce batches arriving together.
+  let valuationTimer = null;
+  window.addEventListener("board:quotes", (event) => {
+    if (left.hidden || document.hidden || document.body.classList.contains("mini")
+        || summary?.basis !== "intraday" || valuationTimer !== null) return;
+    const symbols = new Set(event.detail?.symbols);
+    if (!positions.some(p => {
+      const sym = safeListedSymbol(p);
+      if (!sym || !symbols.has(sym)) return false;
+      const health = window.board.quoteHealth?.(sym);
+      return !health || health.asOf !== p.snapshotQuote?.asOf
+        || !["ok", "closed"].includes(health.state) || !!p.snapshotQuote?.warning || !!loadError;
+    })) return;
+    valuationTimer = setTimeout(() => {
+      valuationTimer = null;
+      if (!left.hidden && !document.hidden) {
+        frame.contentWindow?.postMessage({ type: "portfolio-quotes" }, location.origin);
+      }
+    }, 120);
+  });
   window.addEventListener("board:sparks", () => { if (!left.hidden) renderPositions(); });
   window.addEventListener("board:look", () => { if (!left.hidden) renderPositions(); });
   window.addEventListener("board:select", (event) => {
