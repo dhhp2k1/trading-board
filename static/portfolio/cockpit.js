@@ -480,6 +480,7 @@ function useSnapshot(data, loadPreferences = false, keepForms = false) {
     dcaExecutedMonth: snapshot.dcaExecutedMonth ?? 0,
     valuations: asRecord(snapshot.valuations),
     snapshotSummary: asRecord(snapshot.summary),
+    series: snapshot.series,
     revision: snapshot.revision ?? null,
     valuedAt: snapshot.valuedAt ?? null
   });
@@ -1088,6 +1089,7 @@ function renderAll(keepForms = false, privacyChanged = false, liveRefresh = fals
   if ((!keepForms || privacyChanged) && state.activeDrawer === 'dca') renderDcaDrawer();
   if ((!keepForms || privacyChanged) && state.activeDrawer === 'ledger') renderLedgerDrawer();
   publishPortfolioSummary(summary);
+  window.mePanel?.refresh();
 }
 
 function renderTopBar(summary) {
@@ -2648,6 +2650,7 @@ if (embed) {
     if (window.parent === window || event.source !== window.parent || event.origin !== parentOrigin) return;
     const data = event.data;
     if (data?.type === 'portfolio-settings') syncEmbeddedPreferences(data);
+    if (data?.type === 'portfolio-me') window.mePanel?.show(data.active === true);
     if (data?.type === 'portfolio-view' && ['underlying', 'account', 'product', 'contribution'].includes(data.view)
         && ['all', '场内', '场外', 'dca'].includes(data.channel)) {
       syncHoldingControls(data.channel, data.view);

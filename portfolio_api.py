@@ -10,6 +10,10 @@ def read(path, *, get_quotes, http_get, yahoo_chart):
         return Ledger().snapshot()
     if path == "/api/portfolio/export":
         return Ledger().export()
+    if path in ("/api/portfolio/series", "/api/portfolio/series/tail"):
+        from portfolio_ledger import BEIJING
+        from portfolio_series import history
+        return history(Ledger(), datetime.now(BEIJING), tail=path.endswith("/tail"))
     if path in ("/api/portfolio/valuations", "/api/portfolio/snapshot"):
         from portfolio_market import BJ, valuations
         from portfolio_qdii import estimate
@@ -28,14 +32,17 @@ def read(path, *, get_quotes, http_get, yahoo_chart):
             return fetch(ledger.snapshot()["holdings"])
 
         from portfolio_snapshot import summarize
+        from portfolio_series import record
         now = datetime.now(BJ)
 
         def value(snapshot, data):
             market = fetch(snapshot["holdings"], now=now)["valuations"]
+            summary = summarize(ledger, snapshot["holdings"], data, market)
             return {
                 "valuedAt": now.isoformat(timespec="milliseconds"),
                 "valuations": market,
-                "summary": summarize(ledger, snapshot["holdings"], data, market),
+                "summary": summary,
+                "series": record(ledger, now, snapshot, market),
             }
 
         return ledger.valuation_snapshot(now=now, value=value)

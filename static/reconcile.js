@@ -186,7 +186,7 @@
   };
 
   function onPaste(event) {
-    if (event.defaultPrevented || event.target.isContentEditable || event.target.closest('input, textarea, select')
+    if (document.documentElement.dataset.me === 'on' || event.defaultPrevented || event.target.isContentEditable || event.target.closest('input, textarea, select')
         || document.querySelector('dialog[open]') || blocked()) return;
     const text = event.clipboardData?.getData('text/plain');
     if (text && /[\t,]/.test(text) && /[\r\n]/.test(text)) {

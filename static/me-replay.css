@@ -1,0 +1,54 @@
+.me-replay {
+  --mr-line: #235eaa;
+  container: replay / inline-size;
+  color: var(--text-main);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  min-width: 0;
+}
+[data-theme="dark"] .me-replay { --mr-line: #82b9fb; }
+.me-replay .mr-head, .me-replay .mr-controls { display: flex; align-items: center; gap: 8px; }
+.me-replay .mr-head { justify-content: space-between; flex-wrap: wrap; }
+.me-replay .mr-title, .me-replay .mr-note, .me-replay .mr-meta, .me-replay .mr-index {
+  color: var(--text-muted); font-size: 11px;
+}
+.me-replay .mr-amount {
+  display: block; font-size: clamp(18px, 4.6cqw, 28px); line-height: 1.25;
+  letter-spacing: -.025em; font-weight: 600; overflow-wrap: anywhere;
+}
+.me-replay .mr-meta { margin-left: auto; text-align: right; }
+.me-replay .mr-state { font-size: 13px; color: var(--accent); font-weight: 600; }
+.me-replay[data-live="true"] .mr-state { color: var(--text-main); }
+.me-replay .mr-plot {
+  display: grid; place-items: center; min-width: 0; width: 100%;
+  height: clamp(150px, 31cqw, 238px); margin: 9px 0 6px;
+  color: var(--text-muted); user-select: none;
+}
+.me-replay .mr-plot[aria-disabled="false"] { cursor: crosshair; touch-action: pan-y; }
+.me-replay .mr-plot svg { color: var(--mr-line); pointer-events: none; min-width: 0; }
+.me-replay .mr-plot text { fill: var(--text-muted); font: 11px "Segoe UI", sans-serif; font-variant-numeric: tabular-nums; }
+.me-replay .mr-rule { stroke: var(--border); }
+.me-replay .mr-gap { stroke: var(--text-faint); stroke-width: 2px; }
+.me-replay .mr-line { fill: none; stroke: currentColor; stroke-width: 2px; stroke-linejoin: round; stroke-linecap: round; }
+.me-replay .mr-cursor { stroke: currentColor; stroke-dasharray: 3 3; stroke-opacity: .75; }
+.me-replay .mr-dot { fill: currentColor; stroke: var(--bg-card); stroke-width: 1.5px; }
+.me-replay .mr-note { min-height: 1.5em; }
+.me-replay .mr-controls { margin-top: 9px; flex-wrap: wrap; }
+.me-replay .mr-controls button {
+  padding: 0 10px; min-height: 30px; border: 1px solid var(--border-strong);
+  border-radius: 5px; background: var(--bg-card); color: var(--text-main);
+}
+.me-replay .mr-controls button:hover:enabled { background: var(--bg-hover); border-color: var(--accent); }
+.me-replay .mr-controls .mr-play { color: var(--accent); background: var(--accent-soft); border-color: transparent; }
+.me-replay .mr-controls :is(.mr-prev, .mr-next) { font: 20px/1 "Segoe UI", sans-serif; min-width: 30px; padding: 0; }
+.me-replay .mr-index { text-align: center; min-width: 4.8em; }
+.me-replay .mr-live { margin-left: auto; }
+.me-replay .mr-controls button:disabled { opacity: .5; }
+.me-replay :is(button, .mr-plot):focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+@container replay (max-width: 350px) {
+  .me-replay .mr-controls { gap: 4px; }
+  .me-replay .mr-controls button { padding-inline: 6px; }
+  .me-replay .mr-head { gap: 3px; }
+  .me-replay .mr-meta { margin: 0; text-align: left; width: 100%; }
+  .me-replay .mr-state, .me-replay .mr-coverage { display: inline; margin-right: .65em; }
+}

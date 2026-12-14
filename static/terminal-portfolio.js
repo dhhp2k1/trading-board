@@ -7,6 +7,8 @@
   if (getComputedStyle(modes).getPropertyValue("--terminal-portfolio-ready").trim() !== "1") return;
   const watch = byId("modeWatch");
   const holdings = byId("modeHoldings");
+  const me = byId("modeMe");
+  let showingMe = false;
   const left = byId("terminalHoldings");
   const rows = byId("terminalHoldingRows");
   const status = byId("terminalHoldingStatus");
@@ -585,7 +587,16 @@
     }
   }
 
-  function showOverview(show) {
+  function syncMe() {
+    const active = showingMe && !document.body.classList.contains("mini");
+    frame.contentWindow?.postMessage({ type: "portfolio-me", active }, location.origin);
+  }
+
+  function showOverview(show, openMe = false) {
+    showingMe = show && openMe;
+    me.setAttribute("aria-pressed", String(showingMe));
+    holdings.setAttribute("aria-pressed", String(!left.hidden && !showingMe));
+    syncMe();
     document.body.classList.toggle("terminal-overview", show);
     overview.hidden = !show;
     message(all, show ? "返回看盘" : "全部持仓");
@@ -723,7 +734,15 @@
   }
 
   watch.addEventListener("click", () => chooseMode(false));
-  holdings.addEventListener("click", () => chooseMode(true));
+  holdings.addEventListener("click", () => {
+    if (showingMe) showOverview(true);
+    else chooseMode(true);
+  });
+  me.addEventListener("click", () => {
+    if (showingMe) return;
+    chooseMode(true);
+    showOverview(true, true);
+  });
   rows.addEventListener("pointerenter", () => { pointerInRows = true; });
   rows.addEventListener("pointerleave", () => {
     pointerInRows = false;
@@ -733,6 +752,7 @@
     if (!rows.contains(event.relatedTarget)) queueMicrotask(() => renderPositions());
   });
   window.addEventListener("board:mini", (event) => {
+    syncMe();
     if (event.detail) { fundNav?.show(null); return; }
     if (openRequestedHolding()) return;
     if (!preferredHoldings) return;
@@ -875,6 +895,7 @@
     }
   });
   frame.addEventListener("load", () => {
+    syncMe();
     syncCockpitSettings(true);
     syncCockpitSelection();
   });

@@ -148,3 +148,11 @@ body.terminal-otc:not(.mini) #right { display: none; }
   body.terminal-otc:not(.mini) main { --watch-height: clamp(11rem, 20vh, 15rem); }
   #terminalNavChart { height: clamp(12rem, 23vh, 18rem); }
 }
+
+#terminalModes button[aria-pressed="true"] { color: var(--accent); box-shadow: inset 0 -2px var(--accent); }
+#modeMe { font-weight: 600; font-variant-numeric: tabular-nums; }
+#watchNav { flex-wrap: wrap; }
+#watchGroup { flex: 1 1 5rem; }
+@container (max-width: 21rem) {
+  #terminalModes button { padding-inline: .44rem; }
+}

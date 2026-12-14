@@ -196,6 +196,12 @@ class Ledger:
                     value TEXT NOT NULL
                 )"""
             )
+            connection.execute(
+                """CREATE TABLE IF NOT EXISTS portfolio_series (
+                    minute INTEGER PRIMARY KEY, day TEXT NOT NULL, fingerprint TEXT NOT NULL,
+                    at INTEGER NOT NULL, payload BLOB NOT NULL
+                )"""
+            )
         except BaseException:
             connection.close()
             raise
@@ -216,7 +222,10 @@ class Ledger:
             data[name] = value
         return data
 
-    def _write(self, connection, data):
+    def _write(self, connection, data, *, reset_series=True):
+        # An old position and its replacement must never appear on one curve.
+        if reset_series:
+            connection.execute("DELETE FROM portfolio_series")
         # A batch can only be undone before another ledger write.
         connection.execute("DELETE FROM portfolio_settings WHERE name = 'reconcileUndo'")
         rows = [
@@ -312,7 +321,9 @@ class Ledger:
                 raise ValueError("未知的持仓操作")
             data["revision"] = revision + 1
             snapshot = self._snapshot(data)
-            self._write(connection, data)
+            self._write(connection, data, reset_series=resource in (
+                "import", "transactions", "calibrations", "holdings",
+            ))
         return public(snapshot)
 
     def _preview_revision(self):

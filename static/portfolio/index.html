@@ -7,6 +7,9 @@
   <link rel="stylesheet" href="/portfolio/cockpit.css?v=0.8.52">
   <link rel="stylesheet" href="/holdings-views.css?v=0.8.52">
   <link rel="stylesheet" href="/reconcile.css?v=0.8.52">
+  <link rel="stylesheet" href="/me-replay.css?v=0.8.53">
+  <link rel="stylesheet" href="/me-attribution.css?v=0.8.53">
+  <link rel="stylesheet" href="/portfolio/me.css?v=0.8.53">
 </head>
 <body class="min-h-screen flex flex-col">
 
@@ -31,6 +34,8 @@
 
         <div class="portfolio-brand h-4 w-px bg-[var(--border)] hidden sm:block"></div>
 
+        <button type="button" id="me-toggle" class="btn-outline" aria-pressed="false">ME 分时</button>
+        <div id="me-identity" hidden><strong>ME</strong> 组合分时 <span id="me-date"></span></div>
         <!-- Valuation Basis Segmented Control -->
         <div class="seg-wrap rounded-lg p-0.5 hidden sm:flex items-center text-xs">
           <button id="val-intraday" onclick="setValuationBasis('intraday')" class="px-2.5 py-1 rounded-md font-medium transition-all seg-active">盘中估算口径</button>
@@ -93,6 +98,23 @@
       <button id="val-confirmed-m" onclick="setValuationBasis('confirmed')" class="py-1.5 rounded-md font-medium text-muted">确认净值口径</button>
     </div>
 
+    <section id="me-panel" hidden aria-label="组合分时和盘中回放">
+      <div class="me-toolbar">
+        <span id="me-status" role="status"></span>
+        <button type="button" class="btn-outline" id="me-refresh">刷新分时</button>
+      </div>
+      <div id="me-grid" hidden>
+        <div id="meReplay"></div>
+        <div id="meAttribution"></div>
+      </div>
+      <p id="me-empty"></p>
+      <details class="me-notes">
+        <summary>分时与归因怎么算？</summary>
+        <p>按北京时间 09:30–11:30、13:00–15:00 记录。看板读取估值时，每分钟保留最近一次快照。仅回放当天已记录的样本，午休和漏采处断开。</p>
+        <p>曲线使用盘中估算的持仓市值，不含现金。缺价时只比较持仓和估值方式相同的样本。持仓发生变动后重新起算，不将转入、转出计作收益。</p>
+        <p>区间归因按两个采样时点的市值差计算，可选择起点。若起点与当前样本不可比，自动使用最早可比时点。行情期间归因按可比日期和估值方式分组，可能与采样区间不同。数据保存在本机。</p>
+      </details>
+    </section>
     <!-- 1. KPI STRIP (4 Equal Cards) -->
     <section id="kpi-strip" class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4"></section>
 
@@ -236,8 +258,11 @@
   <!-- ========================================================================
        APPLICATION LOGIC & REACTIVE STATE STORE
        ======================================================================== -->
-  <script src="/portfolio/api.js?v=0.8.52"></script>
-  <script src="/portfolio/cockpit.js?v=0.8.52"></script>
-  <script src="/reconcile.js?v=0.8.52"></script>
+  <script src="/portfolio/api.js?v=0.8.53"></script>
+  <script src="/me-replay.js?v=0.8.53"></script>
+  <script src="/me-attribution.js?v=0.8.53"></script>
+  <script src="/portfolio/cockpit.js?v=0.8.53"></script>
+  <script src="/portfolio/me.js?v=0.8.53"></script>
+  <script src="/reconcile.js?v=0.8.53"></script>
 </body>
 </html>
