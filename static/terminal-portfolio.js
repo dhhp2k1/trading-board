@@ -12,7 +12,7 @@
   const status = byId("terminalHoldingStatus");
   const scroll = left.querySelector(".terminal-holdings-scroll");
   const channelFilter = byId("terminalHoldingChannel");
-  const mergeToggle = byId("terminalHoldingMerge");
+  const viewSelect = byId("terminalHoldingView");
   const metricToggle = byId("terminalHoldingMetric");
   const metricHeader = left.querySelector('[data-portfolio-sort="metric"]');
   const all = byId("terminalAllHoldings");
@@ -33,16 +33,19 @@
   const privacyKey = "trading-board-terminal-privacy";
   const mergeKey = "trading-board-terminal-merge";
   let privacy = null;
-  let mergeUnderlying = true;
+  const viewKey = "trading-board-terminal-view";
+  let view = "underlying";
   const expandedGroups = new Set();
   try {
     const saved = localStorage.getItem(privacyKey);
     if (saved !== null) privacy = saved === "1";
   } catch {}
   try {
-    if (localStorage.getItem(mergeKey) === "0") mergeUnderlying = false;
+    const saved = localStorage.getItem(viewKey);
+    if (["product", "underlying", "account", "contribution"].includes(saved)) view = saved;
+    else if (localStorage.getItem(mergeKey) === "0") view = "product";
   } catch {}
-  mergeToggle?.setAttribute?.("aria-pressed", String(mergeUnderlying));
+  viewSelect.value = view;
 
   const money = (value) => Number.isFinite(value) ? currency.format(value) : "—";
   const pnl = (value) => value > 0 ? "+" + money(value) : money(value);
@@ -77,6 +80,7 @@
 
   function filteredPositions() {
     const channel = channelFilter.value;
+    if (channel === "dca") return positions.filter((position) => position.hasDca);
     return channel ? positions.filter((position) => position.channel === channel) : positions;
   }
 
@@ -115,7 +119,13 @@
   }
 
   function positionGroupKey(position) {
+    if (view === "account") return "account:" + (position.account || "");
+    if (view === "contribution") return position.contribution?.key || "unranked";
     return position.groupKey || position.underlying || position.id;
+  }
+
+  function isExpanded(key) {
+    return (view === "contribution" && key !== "unranked") !== expandedGroups.has(key);
   }
 
   function shortGroupName(name) {
@@ -156,7 +166,7 @@
   }
 
   function buildDisplayEntries(visible, field) {
-    if (!mergeUnderlying) {
+    if (view === "product") {
       return [...visible]
         .sort((a, b) => compareSortValues(a[field], b[field]))
         .map((position) => ({ kind: "leaf", key: position.id, position, child: false }));
@@ -169,29 +179,35 @@
     }
     const topLevel = [];
     for (const [groupKey, items] of grouped) {
-      if (items.length === 1) {
+      if (items.length === 1 && view === "underlying") {
         const position = items[0];
         topLevel.push({ kind: "leaf", key: position.id, position, sortVal: position[field], child: false });
         continue;
       }
       const weights = items.map((item) => item.weight).filter(Number.isFinite);
       const totalWeight = weights.length ? weights.reduce((sum, w) => sum + w, 0) : null;
-      const totalDailyPnl = aggregateDailyPnl(items);
+      const unranked = view === "contribution" && !items[0].contribution;
+      const totalDailyPnl = unranked ? null : aggregateDailyPnl(items);
       const singlePeriod = new Set(items.map(item =>
         (item.periodStartDate || "") + "/" + (item.periodEndDate || item.valuationDate || ""))).size === 1;
-      const changePct = singlePeriod ? aggregatePct(items, (item) => item.changePct) : null;
+      const baseline = Number.isFinite(totalDailyPnl) && items.every(item => Number.isFinite(item.dailyBaseline))
+        ? items.reduce((sum, item) => sum + item.dailyBaseline, 0) : null;
+      const changePct = singlePeriod && baseline > 0 ? 100 * totalDailyPnl / baseline
+        : singlePeriod && view === "underlying" ? aggregatePct(items, (item) => item.changePct) : null;
       const singleNavDay = new Set(items.map(item => item.navDate)).size === 1;
-      const confirmedChangePct = changePct == null && singleNavDay ? aggregatePct(items, confirmedReturnPct) : null;
+      const confirmedChangePct = view === "underlying" && changePct == null && singleNavDay ? aggregatePct(items, confirmedReturnPct) : null;
       const navDates = items.map((item) => item.navDate).filter(Boolean).sort();
       const latestNavDate = navDates.at(-1) || "";
       const allOtc = items.every((item) => item.channel === "场外");
       const hasOtc = items.some((item) => item.channel === "场外");
       const hasQdii = items.some((item) => item.qdii);
       const badgeText = !allOtc && hasOtc ? "场内+场外" : allOtc ? (hasQdii ? "QDII" : "场外") : "";
-      const groupName = items[0].groupName || items[0].underlying || groupKey;
+      const groupName = view === "account" ? items[0].account || "未指定账户"
+        : view === "contribution" ? items[0].contribution?.name || "未纳入排名"
+        : items[0].groupName || items[0].underlying || groupKey;
       const sortVal = field === "weight" ? totalWeight : field === "dailyPnl" ? totalDailyPnl : (changePct ?? confirmedChangePct);
       const children = [...items]
-        .sort((a, b) => compareSortValues(a[field], b[field]))
+        .sort((a, b) => unranked ? 0 : compareSortValues(a[field], b[field]))
         .map((position) => ({ kind: "leaf", key: position.id, position, child: true }));
       topLevel.push({
         kind: "group",
@@ -210,11 +226,13 @@
         children,
       });
     }
-    topLevel.sort((a, b) => compareSortValues(a.sortVal, b.sortVal));
+    topLevel.sort((a, b) => view === "contribution"
+      ? (a.items[0].contribution?.order ?? Infinity) - (b.items[0].contribution?.order ?? Infinity)
+      : compareSortValues(a.sortVal, b.sortVal));
     const entries = [];
     for (const entry of topLevel) {
       entries.push(entry);
-      if (entry.kind === "group" && expandedGroups.has(entry.groupKey)) {
+      if (entry.kind === "group" && isExpanded(entry.groupKey)) {
         entries.push(...entry.children);
       }
     }
@@ -224,6 +242,7 @@
   function toggleGroup(groupKey) {
     if (expandedGroups.has(groupKey)) expandedGroups.delete(groupKey);
     else expandedGroups.add(groupKey);
+    syncGroup(groupKey);
     renderPositions(true);
   }
 
@@ -319,7 +338,7 @@
     if (left.hidden) return;
     const visible = filteredPositions();
     message(status, loadError || (!summary?.ready ? "正在读取持仓…"
-      : visible.length ? summary.coverageText || "" : channelFilter.value ? `暂无${channelFilter.value}持仓` : "暂无持仓"));
+      : visible.length ? summary.coverageText || "" : channelFilter.value ? `暂无${channelFilter.value === "dca" ? "定投" : channelFilter.value}持仓` : "暂无持仓"));
     const board = typeof window !== "undefined" ? window.board : null;
     const boardLook = board?.look?.() || { spark: true, pill: true, prem: true };
     const hasListed = visible.some((position) => position.channel === "场内");
@@ -352,12 +371,12 @@
       const [metricMain, metricSub] = metricCell.children;
 
       if (isGroup) {
-        const expanded = expandedGroups.has(entry.groupKey);
+        const expanded = isExpanded(entry.groupKey);
         row._memberIds = new Set(entry.items.map((item) => item.id));
         row.classList?.toggle?.("holding-otc", entry.allOtc);
         const [chevron, labelEl] = button.children;
         message(chevron, expanded ? "▾" : "▸");
-        message(labelEl, shortGroupName(entry.groupName));
+        message(labelEl, view === "underlying" ? shortGroupName(entry.groupName) : entry.groupName);
         button.setAttribute("aria-expanded", String(expanded));
         button.title = `${entry.groupName}（${entry.items.length} 项）`;
         message(codeEl, `${entry.items.length} 项`);
@@ -505,7 +524,7 @@
     for (const row of rows.rows) {
       if (row.dataset.groupKey) {
         row.toggleAttribute("data-selected", false);
-        const hasSelected = Boolean(selectedHoldingId && !expandedGroups.has(row.dataset.groupKey)
+        const hasSelected = Boolean(selectedHoldingId && !isExpanded(row.dataset.groupKey)
           && row._memberIds?.has(selectedHoldingId));
         row.toggleAttribute("data-has-selected", hasSelected);
         continue;
@@ -520,6 +539,20 @@
 
   function syncCockpitSelection() {
     frame.contentWindow?.postMessage({ type: "portfolio-active-holding", id: selectedHoldingId }, location.origin);
+  }
+
+  function syncGroup(key) {
+    frame.contentWindow?.postMessage({ type: "portfolio-group", key, toggled: expandedGroups.has(key) }, location.origin);
+  }
+
+  function revealHolding(position) {
+    if (view === "product") return;
+    const key = positionGroupKey(position);
+    if (!isExpanded(key)) toggleGroup(key);
+  }
+
+  function syncView() {
+    frame.contentWindow?.postMessage({ type: "portfolio-view", channel: channelFilter.value || "all", view }, location.origin);
   }
 
   function setSelectedHolding(id) {
@@ -539,7 +572,7 @@
     );
     const settings = {
       type: "portfolio-settings",
-      theme: "dark",
+      theme: document.body.dataset.theme === "linen" ? "light" : "dark",
       boardTheme: document.body.dataset.theme || "bloomberg",
       color: document.body.classList.contains("greenUp") ? "intl" : "cn",
       ...(privacy === null ? {} : { privacy }),
@@ -555,6 +588,7 @@
   function showOverview(show) {
     document.body.classList.toggle("terminal-overview", show);
     overview.hidden = !show;
+    message(all, show ? "返回看盘" : "全部持仓");
     all.setAttribute("aria-expanded", String(show));
     renderSelection();
   }
@@ -635,8 +669,9 @@
   function selectHolding(position) {
     const symbol = listedSymbol(position);
     if (!symbol && position.channel !== "场外") return;
-    if (channelFilter.value && channelFilter.value !== position.channel) {
+    if (!filteredPositions().includes(position)) {
       channelFilter.value = position.channel;
+      syncView();
       scroll.scrollTop = 0;
       renderPositions(true);
     }
@@ -675,7 +710,7 @@
     requestedHoldingId = null;
     if (!position) return false;
     preferredHoldings = true;
-    if (mergeUnderlying) expandedGroups.add(positionGroupKey(position));
+    revealHolding(position);
     setMode(true);
     selectHolding(position);
     return true;
@@ -712,21 +747,39 @@
   });
   channelFilter.addEventListener("change", () => {
     scroll.scrollTop = 0;
+    syncView();
     renderPositions(true);
     restoreSelection();
   });
-  mergeToggle?.addEventListener("click", () => {
-    mergeUnderlying = !mergeUnderlying;
-    try { localStorage.setItem(mergeKey, mergeUnderlying ? "1" : "0"); } catch {}
-    mergeToggle.setAttribute("aria-pressed", String(mergeUnderlying));
-    renderPositions(true);
-  });
-  metricToggle.addEventListener("click", () => {
-    metric = metric === "weight" ? "dailyPnl" : "weight";
+  function setMetric(next) {
+    metric = next;
     const showingPnl = metric === "dailyPnl";
     metricToggle.setAttribute("aria-pressed", String(showingPnl));
     message(metricHeader, showingPnl ? "本期盈亏" : "仓位");
     metricHeader.title = showingPnl ? "本期盈亏" : weightLabel();
+  }
+  function applyView(next) {
+    if (next !== view) {
+      view = next;
+      viewSelect.value = next;
+      try { localStorage.setItem(viewKey, view); } catch {}
+    }
+    if (view === "contribution") {
+      setMetric("dailyPnl");
+      sortKey = "metric";
+      sortOrder = -1;
+      for (const item of sortButtons) item.parentElement.removeAttribute("aria-sort");
+      metricHeader.parentElement.setAttribute("aria-sort", "descending");
+    }
+    scroll.scrollTop = 0;
+    renderPositions(true);
+  }
+  viewSelect.addEventListener("change", () => {
+    applyView(viewSelect.value);
+    syncView();
+  });
+  metricToggle.addEventListener("click", () => {
+    setMetric(metric === "weight" ? "dailyPnl" : "weight");
     renderPositions(true);
   });
   // A board tick requests a coherent valuation. Never splice a board price into
@@ -760,10 +813,7 @@
     const selected = visible.find((item) => item.id === selectedHoldingId);
     const match = selected && listedSymbol(selected) === symbol ? selected
       : visible.find((item) => listedSymbol(item) === symbol);
-    if (match && mergeUnderlying) {
-      expandedGroups.add(positionGroupKey(match));
-      renderPositions(true);
-    }
+    if (match) revealHolding(match);
     setSelectedHolding(match?.id ?? null);
     showOverview(false);
   });
@@ -773,7 +823,18 @@
     if (!data || typeof data !== "object") return;
     if (data.type === "portfolio-ready") {
       syncCockpitSettings(true);
+      syncView();
       syncCockpitSelection();
+    }
+    if (data.type === "portfolio-view" && ["underlying", "product", "account", "contribution"].includes(data.view)
+        && ["all", "场外", "场内", "dca"].includes(data.channel)) {
+      channelFilter.value = data.channel === "all" ? "" : data.channel;
+      applyView(data.view);
+    }
+    if (data.type === "portfolio-group" && typeof data.key === "string") {
+      if (data.toggled) expandedGroups.add(data.key);
+      else expandedGroups.delete(data.key);
+      renderPositions(true);
     }
     if (data.type === "portfolio-settings" && typeof data.privacy === "boolean") {
       privacy = data.privacy;
@@ -785,7 +846,7 @@
       const holding = positions.find((item) => data.id
         ? item.id === data.id : item.channel === data.channel && item.code === data.code);
       if (holding) {
-        if (mergeUnderlying) expandedGroups.add(positionGroupKey(holding));
+        revealHolding(holding);
         selectHolding(holding);
         if (holding.channel === "场外") {
           nav.scrollTop = 0;
@@ -821,6 +882,7 @@
     attributes: true, attributeFilter: ["data-theme", "class"]
   });
   const sortButtons = left.querySelectorAll("[data-portfolio-sort]");
+  if (view === "contribution") setMetric("dailyPnl");
   for (const button of sortButtons) {
     button.addEventListener("click", () => {
       const key = button.dataset.portfolioSort;
@@ -836,7 +898,7 @@
     if (cockpitLoaded) return;
     cockpitLoaded = true;
     const color = document.body.classList.contains("greenUp") ? "intl" : "cn";
-    frame.src = "/portfolio?embed=1&theme=dark&color=" + color
+    frame.src = "/portfolio?embed=1&theme=" + (document.body.dataset.theme === "linen" ? "light" : "dark") + "&color=" + color
       + (privacy === null ? "" : "&privacy=" + (privacy ? "1" : "0"));
   }
   message(status, "正在读取持仓…");

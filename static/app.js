@@ -479,9 +479,11 @@ function renderWatch(prev = {}) {
 }
 
 /* ---------- 外观：主题 + 自选栏显示方式 ---------- */
-const LOOK_DEF = { theme: "bloomberg", view: "list", spark: true, range: true, pill: true, change: true, prem: true, dense: false };
+const LOOK_DEF = { theme: "slate", view: "list", spark: true, range: true, pill: true, change: true, prem: true, dense: false };
 function look() { return Object.assign({}, LOOK_DEF, state.look || {}); }
 const THEMES = {
+  slate: { name: "石墨夜", sw: ["#171a1e", "#ffa451", "#e8edf2"] },
+  linen: { name: "暖白", sw: ["#faf9f5", "#ae480b", "#242930"] },
   bloomberg: { name: "彭博琥珀", sw: ["#000", "#ff8c00", "#f4a81d"] },
   midnight: { name: "午夜深蓝", sw: ["#0a1020", "#1e88e5", "#9fc3ff"] },
   graphite: { name: "石墨灰", sw: ["#131722", "#2962ff", "#d1d4dc"] },
@@ -622,7 +624,7 @@ function applyLook() {
   const v = (n, d) => (cs.getPropertyValue(n).trim() || d);
   if (typeof chart !== "undefined" && chart) {
     const axis = { axisLine: { color: v("--line", "#2a2a2a") }, tickText: { color: v("--axis", "#c9a35a") } };
-    const cross = { line: { color: v("--head", "#ff8c00") }, text: { backgroundColor: v("--head", "#ff8c00"), color: "#000" } };
+    const cross = { line: { color: v("--head", "#ff8c00") }, text: { backgroundColor: v("--head", "#ff8c00"), color: v("--head-text", "#000") } };
     $("#chart").style.backgroundColor = v("--bg", "#000");
     chart.setStyles({
       grid: { vertical: { color: v("--grid", "#161616") }, horizontal: { color: v("--grid", "#161616") } },
@@ -631,7 +633,7 @@ function applyLook() {
     });
   }
 }
-function setLook(patch) { state.look = Object.assign(look(), patch); save(); applyLook(); renderLookPop(); renderWatch(); window.dispatchEvent(new CustomEvent("board:look")); }
+function setLook(patch) { state.look = Object.assign(look(), patch); save(); applyLook(); if (patch.theme && chartData) renderChart(chartData, false); renderLookPop(); renderWatch(); window.dispatchEvent(new CustomEvent("board:look")); }
 function renderLookPop() {
   const L = look();
   $("#lkThemes").innerHTML = Object.entries(THEMES).map(([k, t]) =>
@@ -646,7 +648,12 @@ $("#btnLook").onclick = (e) => {
 };
 $("#lookPop").addEventListener("click", (e) => {
   e.stopPropagation();
-  const t = e.target.closest("[data-t]"); if (t) return setLook({ theme: t.dataset.t });
+  const t = e.target.closest("[data-t]"); if (t) {
+    setLook({ theme: t.dataset.t });
+    $("#lookPop").style.display = "none";
+    $("#btnLook").focus();
+    return;
+  }
   const v = e.target.closest("[data-v]"); if (v) return setLook({ view: v.dataset.v });
 });
 $("#lookPop").addEventListener("change", (e) => { const o = e.target.dataset.o; if (o) setLook({ [o]: e.target.checked }); });
@@ -986,13 +993,14 @@ if (chart && typeof createChartDrawings === "function" && $("#drawTools")) {
   catch (error) { console.warn("划线工具初始化失败", error); }
 }
 function colors() {
+  if (look().theme === "linen") return state.redUp ? { up: "#c02e38", down: "#08754c" } : { up: "#08754c", down: "#c02e38" };
   return state.redUp ? { up: "#ff3b3b", down: "#26d07c" } : { up: "#26d07c", down: "#ff3b3b" };
 }
-const MA_DEF = [[5, "#ffd400"], [10, "#ff5fd2"], [20, "#4fa3ff"], [60, "#3ee6e6"]];
+const maLines = () => look().theme === "linen" ? [[5, "#976008"], [10, "#a02e82"], [20, "#245dac"], [60, "#05757e"]] : [[5, "#ffd400"], [10, "#ff5fd2"], [20, "#4fa3ff"], [60, "#3ee6e6"]];
 
 function updateIopv() {
   const price = state.showIopv === false ? null : quotes[state.selected]?.iopv;
-  setPriceReference(chart, "boardIopv", "IOPV", price, "#3ee6e6", [2, 3]);
+  setPriceReference(chart, "boardIopv", "IOPV", price, look().theme === "linen" ? "#05757e" : "#3ee6e6", [2, 3]);
   const hasRange = chart.getIndicatorByPaneId(PRICE_PANE, "BoardIopvRange");
   if (Number.isFinite(price) && price > 0 && isIntraday(state.period)) {
     const spec = { name: "BoardIopvRange", minValue: price, maxValue: price };
@@ -1127,7 +1135,7 @@ function renderChart(d, fit, key = shownKey) {
       candle: {
         type,
         area: {
-          lineColor: "#ffb000", lineSize: 2, point: { show: false },
+          lineColor: look().theme === "linen" ? "#ae480b" : "#ffb000", lineSize: 2, point: { show: false },
           backgroundColor: area ? [{ offset: 0, color: "rgba(255,176,0,.22)" }, { offset: 1, color: "rgba(255,176,0,0)" }] : "transparent",
         },
         bar: {
@@ -1144,12 +1152,12 @@ function renderChart(d, fit, key = shownKey) {
     const hasMa = chart.getIndicatorByPaneId(PRICE_PANE, "MA");
     if (!intraday && state.showMA !== false && !guideOn && !hasMa) {
       chart.createIndicator({
-        name: "MA", calcParams: MA_DEF.map(([n]) => n),
-        styles: { lines: MA_DEF.map(([, color]) => indicatorLineStyle(color)) },
+        name: "MA", calcParams: maLines().map(([n]) => n),
+        styles: { lines: maLines().map(([, color]) => indicatorLineStyle(color)) },
       }, true, { id: PRICE_PANE });
     } else if ((intraday || state.showMA === false || guideOn) && hasMa) chart.removeIndicator(PRICE_PANE, "MA");
     if (intraday && d.bars.some(b => b.avg)) {
-      setChartLine(chart, "BoardAverage", d.bars.map(b => ({ time: b.time, value: b.avg || undefined })), "#ffd400");
+      setChartLine(chart, "BoardAverage", d.bars.map(b => ({ time: b.time, value: b.avg || undefined })), maLines()[0][1]);
     } else chart.removeIndicator(PRICE_PANE, "BoardAverage");
     const volumeColors = { up: c.up + "99", down: c.down + "99" };
     if (state.showVol === false && volumePane) {
@@ -1275,17 +1283,17 @@ function showLegend(param) {
   if (!chartData) return;
   const d = chartData;
   const full = d.bars[param?.dataIndex] || d.bars.at(-1);
-  const tag = `<b style="color:#ff8c00">${PNAME[state.period]}</b> <span class="muted">· ${d.source || ""}</span>`;
+  const tag = `<b style="color:var(--head)">${PNAME[state.period]}</b> <span class="muted">· ${d.source || ""}</span>`;
   const tstr = typeof full.time === "number" ? new Date(full.time * 1000).toISOString().slice(5, 16).replace("T", " ") : full.time;
   const guideOn = Boolean(window.chartGuide?.active?.());
   const guideHtml = guideOn ? (window.chartGuide.legendHtml?.() || "") : "";
   if (d.type === "line") {
-    $("#legend").innerHTML = `${tag}  ${tstr}  价 <b style="color:#e8e8e8">${fmt(full.value)}</b>` +
-      (full.avg ? `  均 <b style="color:#ffd400">${fmt(full.avg)}</b>` : "") + `  量 ${fmt(full.volume, 0)}` + guideHtml;
+    $("#legend").innerHTML = `${tag}  ${tstr}  价 <b style="color:var(--white)">${fmt(full.value)}</b>` +
+      (full.avg ? `  均 <b style="color:${maLines()[0][1]}">${fmt(full.avg)}</b>` : "") + `  量 ${fmt(full.volume, 0)}` + guideHtml;
     return;
   }
   const k = full.close >= full.open ? "up" : "down";
-  const maHtml = guideOn || state.showMA === false ? "" : MA_DEF.map(([n, color]) => `<b style="color:${color}">MA${n}</b>`).join(" ");
+  const maHtml = guideOn || state.showMA === false ? "" : maLines().map(([n, color]) => `<b style="color:${color}">MA${n}</b>`).join(" ");
   $("#legend").innerHTML = `${tag}  ${tstr}  开 <b class="${k}">${fmt(full.open)}</b> 高 <b class="${k}">${fmt(full.high)}</b> 低 <b class="${k}">${fmt(full.low)}</b> 收 <b class="${k}">${fmt(full.close)}</b>  量 ${fmt(full.volume, 0)}  ` +
     (guideHtml || maHtml);
 }
@@ -1295,7 +1303,7 @@ $("#chart").addEventListener("mouseleave", () => { showLegend(null); ovLegend(nu
 /* ---------- 曲线叠加：其他标的按涨跌幅对齐画在主图上（类似 TradingView 的“对比”） ----------
    以当前视野最左边那根 K 线为基准点，叠加标的换算成“同样涨跌幅下主图的价格”，
    这样主图坐标、均线都不受影响；拖动 / 缩放时重新按新的左边界对齐。 */
-const OV_COLORS = ["#7c9cff", "#ff79c6", "#e0e0e0", "#c792ea", "#3ee6e6"];
+const overlayColors = () => look().theme === "linen" ? ["#315eae", "#b23874", "#515c6a", "#7540a6", "#027679"] : ["#7c9cff", "#ff79c6", "#e0e0e0", "#c792ea", "#3ee6e6"];
 const ovData = new Map();        // 标的|周期 -> bars
 const ovExhausted = new Set();
 let ovSeries = [];               // [{ sym, name, color }]
@@ -1381,7 +1389,7 @@ function drawOverlays() {
   if (!chartData || !ovList().length) { ovLegend(null); return; }
   const p = state.period, sel = state.selected;
   ovSeries = ovList().filter((sym) => sym !== state.selected).map((sym) => {
-    const color = OV_COLORS[ovList().indexOf(sym) % OV_COLORS.length];
+    const color = overlayColors()[ovList().indexOf(sym) % overlayColors().length];
     return { sym, name: "BoardCompare" + ovList().indexOf(sym), color };
   });
   ovAnchorIdx = null;
@@ -1407,7 +1415,7 @@ function ovLegend(param) {
   const a = ovAnchorIdx ?? 0;
   const mp = (ovVal(main[i]) / ovVal(main[Math.min(a, main.length - 1)]) - 1) * 100;
   const row = (color, name, pct) => `<div><i style="background:${color}"></i>${name} <b class="${cls(pct)}">${pct == null ? "—" : pctStr(pct)}</b></div>`;
-  el.innerHTML = row("#ffb000", (quotes[state.selected] || {}).name || displayCode(state.selected), mp) +
+  el.innerHTML = row(look().theme === "linen" ? "#ae480b" : "#ffb000", (quotes[state.selected] || {}).name || displayCode(state.selected), mp) +
     ovSeries.map((o) => row(o.color, ((quotes[o.sym] || {}).name || displayCode(o.sym)) + (o.err ? ` <span class="down">${o.err}</span>`
       : o.al && o.base == null ? ' <span class="muted">（与主图没有重叠的交易时段）</span>' : ""), ovPct(o, i))).join("") +
     `<div class="muted">相对视野左端</div>`;
@@ -1415,7 +1423,7 @@ function ovLegend(param) {
 
 function renderOvChips() {
   $("#ovlChips").innerHTML = ovList().map((sym, i) =>
-    `<span class="chip" data-s="${sym}" title="点击切换到该标的"><i style="background:${OV_COLORS[i % OV_COLORS.length]}"></i>${(quotes[sym] || {}).name || displayCode(sym)}<b data-x="${sym}" title="移除叠加">✕</b></span>`).join("");
+    `<span class="chip" data-s="${sym}" title="点击切换到该标的"><i style="background:${overlayColors()[i % overlayColors().length]}"></i>${(quotes[sym] || {}).name || displayCode(sym)}<b data-x="${sym}" title="移除叠加">✕</b></span>`).join("");
 }
 function addOverlay(sym) {
   sym = normSymbol(sym) || sym;
@@ -1911,7 +1919,7 @@ function showMenu(x, y, items) {
   menuEl.classList.toggle("flip", x + w * 2 > innerWidth);
 }
 document.addEventListener("click", hideMenu);
-document.addEventListener("keydown", (e) => { if (e.key === "Escape") hideMenu(); });
+document.addEventListener("keydown", (e) => { if (e.key === "Escape") { hideMenu(); $("#lookPop").style.display = "none"; } });
 window.addEventListener("blur", hideMenu);
 window.addEventListener("resize", hideMenu);
 

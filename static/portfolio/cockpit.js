@@ -186,7 +186,8 @@ let state = {
   filterChannel: 'all', // 'all' | '场内' | '场外' | 'dca'
   searchQuery: '',
   mergeUnderlying: true,
-  expandedGroups: new Set(['恒生科技', '现货黄金']),
+  specialView: null,
+  expandedGroups: new Set(),
   inlineCalibrate: false,
   editingTargets: false,
   tempTargets: { ...DEFAULT_TARGETS },
@@ -243,7 +244,7 @@ function selectPortfolioHolding(id) {
 }
 
 function syncEmbeddedPreferences(data) {
-  if (['bloomberg', 'midnight', 'graphite', 'matrix'].includes(data.boardTheme)) {
+  if (['slate', 'linen', 'bloomberg', 'midnight', 'graphite', 'matrix'].includes(data.boardTheme)) {
     const root = document.documentElement;
     root.dataset.boardTheme = data.boardTheme;
     const tokens = {
@@ -319,10 +320,11 @@ function coverageText(coverage) {
 
 function publishPortfolioSummary(summary) {
   if (!embed) return;
+  const contributions = contributionGroups();
   const visibleAmount = amount => state.ready && !state.demo && !state.privacy && Number.isFinite(amount) ? amount : null;
   const positions = state.ready && !state.demo ? state.holdings.filter(h => h.shares > 0).map(h => {
     const { id, code, name, channel } = h;
-    const { value, totalPnl, dailyPnl, dailyPct, dailyQuality, dailyDate, periodStartDate, quote, record } = getHoldingMetrics(h);
+    const { value, totalPnl, dailyPnl, dailyPct, dailyBaseline, dailyQuality, dailyDate, periodStartDate, quote, record } = getHoldingMetrics(h);
     const weight = summary.totalValue > 0 ? Math.min(100, Math.max(0, value / summary.totalValue * 100)) : NaN;
     const otc = channel === '场外';
     const navHistory = otc ? asArray(record?.confirmed?.navHistory)
@@ -352,8 +354,9 @@ function publishPortfolioSummary(summary) {
       referenceSymbol: intraday.referenceSymbol ?? null,
     } : null;
     return { id, code, name, channel, symbol: h.symbol, account: h.account,
+      hasDca: !!getDcaForHolding(id), contribution: contributions.get(id),
       weight: visibleAmount(weight), pnl: visibleAmount(totalPnl), dailyPnl: visibleAmount(dailyPnl),
-      value: visibleAmount(value), shares: visibleAmount(h.shares),
+      value: visibleAmount(value), shares: visibleAmount(h.shares), dailyBaseline: visibleAmount(dailyBaseline),
       snapshotQuote: snapshotQuote(quote, record),
       changePct: Number.isFinite(dailyPct) ? dailyPct : null,
       covered: Number.isFinite(value),
@@ -456,9 +459,7 @@ function refreshControls() {
   document.getElementById('ico-eye-off').classList.toggle('hidden', !state.privacy);
   document.getElementById('btn-privacy').disabled = embed && !state.ready;
   document.getElementById('lbl-color-mode').textContent = state.colorMode === 'cn' ? '红涨绿跌' : '绿涨红跌';
-  const mergeControl = document.getElementById('toggle-merge');
-  mergeControl.dataset.on = state.mergeUnderlying;
-  mergeControl.setAttribute('aria-pressed', String(state.mergeUnderlying));
+  document.getElementById('holding-view').value = holdingView();
   for (const basis of ['intraday', 'confirmed']) {
     for (const id of ['val-' + basis, 'val-' + basis + '-m']) {
       const btn = document.getElementById(id);
@@ -623,7 +624,8 @@ function switchWorkspaceMode() {
     refreshSnapshot();
   }
   refreshControls();
-  setFilterChannel('all');
+  syncHoldingControls('all', holdingView());
+  renderAll();
 }
 
 // ------------------------------------------------------------------------
@@ -843,6 +845,16 @@ function getContributionPeriods() {
   const periods = [...groups.values()].sort((a, b) => b.end.localeCompare(a.end)
     || b.start.localeCompare(a.start) || a.kind.localeCompare(b.kind, 'zh-CN'));
   return { periods, total, comparable };
+}
+
+// The two surfaces use exactly the same comparable periods and exclusion rules.
+function contributionGroups() {
+  const byId = new Map();
+  getContributionPeriods().periods.forEach(({ id, kind, start, end, entries }, order) => {
+    const group = { key: 'period:' + id, name: kind + ' · ' + periodLabel(start, end), order };
+    for (const { holding } of entries) byId.set(holding.id, group);
+  });
+  return byId;
 }
 
 function contributionAmountClass(pnl) {
@@ -1186,14 +1198,29 @@ function renderKpis(s) {
 // ------------------------------------------------------------------------
 // 6. UNIFIED HOLDINGS TABLE (Merge Underlying + Inline Calibration)
 // ------------------------------------------------------------------------
+function holdingView() {
+  return state.specialView || (state.mergeUnderlying ? 'underlying' : 'product');
+}
+
+function holdingGroup(h, contributions) {
+  if (holdingView() === 'account') {
+    return { key: 'account:' + (h.account || ''), name: h.account || '未指定账户' };
+  }
+  if (holdingView() === 'contribution') {
+    return contributions.get(h.id) || { key: 'unranked', name: '未纳入排名', order: Infinity };
+  }
+  return { key: holdingGroupKey(h), name: state.valuations[h.id]?.underlying || h.underlying || h.name || h.code };
+}
+
 function renderHoldingsTable(summary, liveRefresh = false) {
+  const view = holdingView();
   const q = state.searchQuery.trim().toLowerCase();
   const filtered = state.holdings.filter(h => {
     if (h.shares <= 0 && !state.inlineCalibrate) return false;
     if (state.filterChannel === '场内' && h.channel !== '场内') return false;
     if (state.filterChannel === '场外' && h.channel !== '场外') return false;
     if (state.filterChannel === 'dca' && !getDcaForHolding(h.id)) return false;
-    if (q && ![h.name, h.code, h.underlying, h.account].some(value => String(value || '').toLowerCase().includes(q))) return false;
+    if (q && ![h.name, h.code, h.underlying, h.account, state.valuations[h.id]?.underlying].some(value => String(value || '').toLowerCase().includes(q))) return false;
     return true;
   });
 
@@ -1206,34 +1233,46 @@ function renderHoldingsTable(summary, liveRefresh = false) {
     return;
   }
 
-  if (!state.mergeUnderlying) {
+  if (view === 'product') {
     updateHoldingRows(tbody, filtered.map(h => renderLeafRow(h, summary.totalValue, false)).join(''), liveRefresh);
     return;
   }
 
-  // Group by underlying
+  const contributions = view === 'contribution' ? contributionGroups() : null;
   const groups = new Map();
   filtered.forEach(h => {
-    const key = holdingGroupKey(h);
-    if (!groups.has(key)) groups.set(key, []);
-    groups.get(key).push(h);
+    const group = holdingGroup(h, contributions);
+    if (!groups.has(group.key)) groups.set(group.key, { ...group, items: [] });
+    groups.get(group.key).items.push(h);
   });
 
   let html = '';
-  groups.forEach((items, underlying) => {
-    if (items.length === 1) {
+  const ordered = [...groups.values()];
+  if (contributions) ordered.sort((a, b) => a.order - b.order);
+  const hoveredOrder = contributions && liveRefresh && tbody.matches?.(':hover, :focus-within')
+    ? new Map(Array.from(tbody.rows, (row, index) => [row.dataset.rowKey, index])) : null;
+  ordered.forEach(({ items, key: underlying, name: underlyingName }) => {
+    if (items.length === 1 && view === 'underlying') {
       html += renderLeafRow(items[0], summary.totalValue, false);
     } else {
-      const isExpanded = state.expandedGroups.has(underlying);
-      const underlyingName = state.valuations[items[0].id]?.underlying || items[0].underlying || items[0].name;
+      const ranked = contributions && underlying !== 'unranked';
+      // Ranked groups start open. Explicit toggles are remembered on refresh.
+      const isExpanded = Boolean(ranked) !== state.expandedGroups.has(underlying);
+      if (ranked && !state.privacy) {
+        const order = new Map(items.map(h => [h.id, hoveredOrder
+          ? hoveredOrder.get('holding:' + h.id) ?? Infinity : -getHoldingMetrics(h).dailyPnl]));
+        items.sort((a, b) => order.get(a.id) - order.get(b.id));
+      }
       const group = getPortfolioSummary(items);
+      if (contributions && !ranked) group.dailyPnl = group.dailyPct = NaN;
       const { totalValue: gVal, totalCost: gCost, totalPnl: gTotalPnl, totalPct: gTotalPct,
         dailyPnl: gDaily, dailyPct: gDailyPct, covered, holdings } = group;
-      const dailyCoverage = dailyCoverageLabel(group);
+      const dailyCoverage = contributions && !ranked ? '口径或期间不完整'
+        : group.periods.length > 1 ? '多个期间' : dailyCoverageLabel(group);
       const gWeight = summary.totalValue > 0 ? (gVal / summary.totalValue) * 100 : NaN;
 
       html += `
-        <tr class="subtle-bg" data-row-key="group:${escapeHtml(underlying)}">
+        <tr class="subtle-bg" data-row-key="group:${escapeHtml(underlying)}"${!isExpanded && items.some(h => h.id === activeTerminalHoldingId) ? ' aria-current="true"' : ''}>
           <td class="pl-4 pr-2">
             <div class="holding-identity">
               <button type="button" class="holding-name font-semibold text-main" data-holding-group="${escapeHtml(underlying)}"
@@ -2079,29 +2118,43 @@ function togglePrivacy() {
   updatePreference('privacy', !state.privacy);
 }
 
-function setFilterChannel(ch) {
+function syncHoldingControls(ch, view) {
   state.filterChannel = ch;
+  state.specialView = ['account', 'contribution'].includes(view) ? view : null;
+  state.mergeUnderlying = view === 'underlying';
+  if (embed) embeddedPreferences.mergeUnderlying = state.mergeUnderlying;
+  document.getElementById('holding-view').value = view;
   document.querySelectorAll('#filter-pills button').forEach(btn => {
     const active = btn.dataset.f === ch;
     btn.className = `px-2.5 py-1 rounded-md font-medium ${active ? 'seg-active' : 'text-muted hover:text-main'}`;
+    btn.setAttribute('aria-pressed', String(active));
   });
-  renderAll();
+}
+
+function setHoldingView(view) {
+  syncHoldingControls(state.filterChannel, view);
+  renderHoldingsTable(getPortfolioSummary());
+  postToTerminal({ type: 'portfolio-view', channel: state.filterChannel, view });
+  if (!embed && !state.specialView) updatePreference('mergeUnderlying', state.mergeUnderlying);
+}
+
+function setFilterChannel(ch) {
+  syncHoldingControls(ch, holdingView());
+  renderHoldingsTable(getPortfolioSummary());
+  postToTerminal({ type: 'portfolio-view', channel: ch, view: holdingView() });
 }
 
 function setSearchQuery(q) {
   state.searchQuery = q;
-  renderAll();
-}
-
-function toggleMergeUnderlying() {
-  updatePreference('mergeUnderlying', !state.mergeUnderlying);
+  renderHoldingsTable(getPortfolioSummary());
 }
 
 function toggleGroupExpand(underlying, control) {
   const restoreFocus = control && control === document.activeElement;
   if (state.expandedGroups.has(underlying)) state.expandedGroups.delete(underlying);
   else state.expandedGroups.add(underlying);
-  renderAll();
+  postToTerminal({ type: 'portfolio-group', key: underlying, toggled: state.expandedGroups.has(underlying) });
+  renderHoldingsTable(getPortfolioSummary());
   if (restoreFocus) {
     const controls = document.querySelectorAll('[data-holding-group]');
     Array.from(controls).find(button => button.dataset.holdingGroup === underlying)?.focus();
@@ -2595,14 +2648,22 @@ if (embed) {
     if (window.parent === window || event.source !== window.parent || event.origin !== parentOrigin) return;
     const data = event.data;
     if (data?.type === 'portfolio-settings') syncEmbeddedPreferences(data);
+    if (data?.type === 'portfolio-view' && ['underlying', 'account', 'product', 'contribution'].includes(data.view)
+        && ['all', '场内', '场外', 'dca'].includes(data.channel)) {
+      syncHoldingControls(data.channel, data.view);
+      renderHoldingsTable(getPortfolioSummary());
+    }
+    if (data?.type === 'portfolio-group' && typeof data.key === 'string') {
+      if (data.toggled) state.expandedGroups.add(data.key);
+      else state.expandedGroups.delete(data.key);
+      renderHoldingsTable(getPortfolioSummary());
+    }
     if (data?.type === 'portfolio-quotes' && state.ready && state.valuationBasis === 'intraday' && canAutoValue()) {
       refreshValuations();
     }
     if (data?.type === 'portfolio-active-holding' && (data.id === null || typeof data.id === 'string')
         && activeTerminalHoldingId !== data.id) {
       activeTerminalHoldingId = data.id;
-      const holding = state.holdings.find(h => h.id === data.id);
-      if (holding) state.expandedGroups.add(holdingGroupKey(holding));
       if (!state.inlineCalibrate) renderHoldingsTable(getPortfolioSummary());
     }
   });

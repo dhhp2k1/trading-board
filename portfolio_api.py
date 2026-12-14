@@ -44,6 +44,9 @@ def read(path, *, get_quotes, http_get, yahoo_chart):
 
 def write(path, payload):
     resource = path.removeprefix("/api/portfolio/")
+    if resource == "reconcile":
+        from portfolio_reconcile import reconcile
+        return reconcile(Ledger(), payload)
     if resource not in ("holdings", "transactions", "calibrations", "targets", "dca", "preferences", "import"):
         raise KeyError(path)
     return Ledger().mutate(resource, payload)

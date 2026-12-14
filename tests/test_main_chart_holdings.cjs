@@ -159,7 +159,8 @@ test('holdings refresh updates cells without moving hovered or focused rows', ()
       { id: 'b', name: 'B', code: '021778', channel: '场外', qdii: true, weight: 40, changePct: null, confirmedChangePct: 0.86, navDate: '2026-12-03', dailyPnl: null },
     ];
     let sortKey = 'metric', sortOrder = -1, metric = 'weight', pointerInRows = false;
-    let selectedHoldingId = 'a', mergeUnderlying = false;
+    let selectedHoldingId = 'a', view = 'product';
+    function syncGroup() {}
     const expandedGroups = new Set();
     const weight = (v) => Number.isFinite(v) ? v.toFixed(2) + '%' : '—';
     const change = (v) => Number.isFinite(v) ? (v > 0 ? '+' : '') + v.toFixed(2) + '%' : '—';
@@ -230,7 +231,7 @@ test('holdings refresh updates cells without moving hovered or focused rows', ()
 
   // Now enable underlying grouping and test collapsing/expanding 4 Nasdaq-100 OTC funds
   run(`
-    mergeUnderlying = true;
+    view = 'underlying';
     metric = 'weight';
     selectedHoldingId = 'n1';
     positions = [
@@ -293,6 +294,31 @@ test('holdings refresh updates cells without moving hovered or focused rows', ()
   assert.equal(spGroup.cells[0].children[1].children[1].textContent, '1 项待核');
   run("positions[1].changePct = 1; positions[1].periodEndDate = '2026-12-02'; renderPositions(true)");
   assert.equal(spGroup.cells[2].children[0].textContent, '—');
+  run(`
+    view = 'account';
+    positions[0].account = '甲';
+    positions[0].dailyBaseline = 6510;
+    positions[1].account = '乙';
+    positions[1].hasDca = true;
+    renderPositions(true);
+  `);
+  assert.equal(rows.rows.length, 2);
+  assert.equal(rows.rows[0].dataset.groupKey, 'account:甲');
+  assert.equal(rows.rows[0].cells[2].children[0].textContent, '-1.00%');
+  run("channelFilter.value = 'dca'; renderPositions(true)");
+  assert.equal(rows.rows.length, 1);
+  assert.equal(rows.rows[0].dataset.groupKey, 'account:乙');
+  run(`
+    channelFilter.value = '';
+    view = 'contribution';
+    positions[0].contribution = { key: 'period:test', name: '场内行情', order: 0 };
+    renderPositions(true);
+  `);
+  assert.equal(rows.rows[0].dataset.groupKey, 'period:test');
+  assert.equal(rows.rows[1].dataset.holdingId, 'sp1');
+  assert.equal(rows.rows[2].dataset.groupKey, 'unranked');
+  rows.rows[0].listeners.click();
+  assert.equal(rows.rows.length, 2);
 });
 
 test('Ctrl+wheel scales the main chart at the pointer without changing board zoom', () => {

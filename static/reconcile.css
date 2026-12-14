@@ -1,0 +1,44 @@
+#reconcile {
+  width: min(790px, 96vw);
+  max-width: none;
+  max-height: 94vh;
+  margin: auto;
+  padding: clamp(12px, 3vw, 24px);
+  background: var(--bg-card);
+  color: var(--text-main);
+  border: 1px solid var(--border-strong);
+  border-radius: 12px;
+  box-shadow: 0 16px 60px #0003;
+  font-size: 13px;
+}
+#reconcile[open] { display: flex; flex-direction: column; gap: 14px; }
+#reconcile::backdrop { background: #060b1580; }
+#reconcile h2 { font-size: 17px; font-weight: 600; }
+#reconcile p, #reconcile small, #reconcile label { color: var(--text-muted); }
+#reconcile small { display: block; font-size: 12px; }
+#reconcile :is(input:not([type=checkbox]), textarea, select) {
+  padding: 8px 10px;
+  background: var(--bg-subtle);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  color: var(--text-main);
+  min-width: 0;
+}
+#reconcile :focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+#reconcile textarea { width: 100%; min-height: 70px; height: clamp(100px, 28vh, 230px); resize: vertical; tab-size: 12; }
+#reconcile textarea::placeholder { color: var(--text-muted); }
+#reconcile .rc-fields, #reconcile .rc-actions { display: flex; gap: 10px; flex-wrap: wrap; }
+#reconcile .rc-fields label { display: grid; gap: 4px; min-width: 0; flex: 1 1 140px; }
+#reconcile .rc-actions { justify-content: flex-end; align-items: center; }
+#reconcile button { padding: 7px 14px; border-radius: 6px; }
+#reconcile button:disabled { opacity: .5; }
+#rc-close { margin-right: auto; }
+#rc-status { overflow-wrap: anywhere; color: var(--accent); }
+#rc-status:empty { display: none; }
+#reconcile .rc-grid { min-height: 96px; overflow: auto; border-block: 1px solid var(--border); }
+#reconcile table { width: 100%; font-size: 13px; border-spacing: 0; }
+#reconcile th { position: sticky; top: 0; background: var(--bg-subtle); color: var(--text-muted); font-weight: 500; }
+#reconcile :is(th, td) { padding: 8px; white-space: nowrap; text-align: left; }
+#reconcile :is(th, td):nth-child(n+4) { text-align: right; }
+#reconcile td { border-bottom: 1px solid var(--border); }
+#reconcile tr:hover td { background: var(--bg-hover); }

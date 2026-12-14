@@ -217,6 +217,8 @@ class Ledger:
         return data
 
     def _write(self, connection, data):
+        # A batch can only be undone before another ledger write.
+        connection.execute("DELETE FROM portfolio_settings WHERE name = 'reconcileUndo'")
         rows = [
             (collection, identifier, dump(value))
             for collection in COLLECTIONS

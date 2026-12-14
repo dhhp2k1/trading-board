@@ -27,6 +27,7 @@ SERVER_STDLIB_MODULES = (
     "portfolio_ledger.py",
     "portfolio_market.py",
     "portfolio_qdii.py",
+    "portfolio_reconcile.py",
     "portfolio_snapshot.py",
     "quote_provider.py",
     "server.py",

@@ -485,3 +485,60 @@ body[data-theme="graphite"] #btnGuide[aria-pressed="true"] { color: #fff; }
 .guide-cost { color: #ffd400; }
 .guide-lo { color: #4fa3ff; }
 .guide-hot { margin-left: 4px; padding: 0 3px; background: rgba(255, 176, 0, .18); color: var(--accent); }
+
+/* 低饱和主题共用布局和交互色，行情方向仍由用户的红涨/绿涨设置决定。 */
+body[data-theme="slate"] {
+  color-scheme: dark;
+  --bg: #14171b; --panel: #171a1e; --input: #202429; --pop: #202429;
+  --line: #30353b; --border2: #41484f; --row: #1c2025; --grid: #262b30;
+  --text: #d0d6dc; --white: #f0f3f5; --muted: #9faab5; --axis: #a6b1bc;
+  --head: #ffa451; --head-text: #20170e; --hl: #252b31; --sel: #392e24;
+  --blue: #82b8ff; --up: #ff6568; --down: #3acf95;
+}
+body[data-theme="slate"].greenUp { --up: #3acf95; --down: #ff6568; }
+body[data-theme="linen"] {
+  color-scheme: light;
+  --bg: #faf9f5; --panel: #fffefa; --input: #f5f3ed; --pop: #fffefa;
+  --line: #deddd6; --border2: #c6c4bb; --row: #f7f6f1; --grid: #ebe9e3;
+  --text: #343a41; --white: #1e252b; --muted: #646b71; --axis: #646b71;
+  --head: #ae480b; --head-text: #fff; --hl: #eeede7; --sel: #fae9d8;
+  --blue: #245da1; --up: #c02e38; --down: #08754c;
+}
+body[data-theme="linen"].greenUp { --up: #08754c; --down: #c02e38; }
+body:is([data-theme="slate"], [data-theme="linen"]) {
+  --accent: var(--head); --ph-muted: var(--muted); --fg: var(--text);
+  --mono: "Segoe UI", "Microsoft YaHei UI", sans-serif;
+  font-variant-numeric: tabular-nums;
+  accent-color: var(--accent);
+  & #topbar, & dialog, & footer { background: var(--panel); }
+  & #topbar { padding-block: .42rem; }
+  & .cmd, & button, & select, & input, & #ecoNext { border-radius: 4px; }
+  & .cmd .go, & .upd { background: var(--sel); color: var(--accent); padding: .24rem .65rem; }
+  & .tk, & #mgTable td, & #impTable td { border-color: var(--line); }
+  & .tk { padding-block: .28rem; }
+  & .tk.fut .n { color: var(--text); }
+  & .ph, & #news .nw-head, & #ecocal .ec-head {
+    background: var(--input); color: var(--white); border-bottom: 1px solid var(--line);
+  }
+  & #cName, & .big, & #news .nw-head button, & #ecocal .ec-head button { color: var(--white); }
+  & :is(#cPrice, #cPct).up { color: var(--up); }
+  & :is(#cPrice, #cPct).down { color: var(--down); }
+  & #cAdd, & #etfPeersOpen, & .seg button.on, & #news .nw-head button.on, & #ecocal .ec-head button.on,
+  & #drawTools button[aria-pressed="true"], & #btnGuide[aria-pressed="true"] {
+    color: var(--accent); background: var(--sel); border-color: var(--border2);
+  }
+  & button:hover:not(:disabled), & #lookPop button:hover, & #ctxmenu .mi:hover, & #ctxmenu .mi:hover :is(.ck,.mk),
+  & #suggest div:hover, & #ovlList div[data-s]:hover, & #toast, & #zoomtip, & button.primary, & #ecoBtn.on {
+    background: var(--head); color: var(--head-text);
+  }
+  & #news .nw-chip.on, & #ecocal .ec-chip.on { background: var(--text); color: var(--panel); }
+  & #lookPop, & #ctxmenu, & dialog { border-color: var(--border2); border-radius: 8px; box-shadow: 0 8px 30px #0003; }
+  & #lookPop { padding: .8rem 1rem; }
+  & #lookPop .sw { border-radius: 3px; overflow: hidden; }
+  & code, & ::-webkit-scrollbar-track { background: var(--input); }
+}
+body[data-theme="linen"] #news { --nw-yellow: #8b5c0c; --nw-red: #b33239; }
+body[data-theme="linen"] .guide-cost { color: #976008; }
+
+/* The full-width holdings workspace reserves the viewport for the ledger. */
+body.terminal-overview:not(.mini) #ticker { display: none; }

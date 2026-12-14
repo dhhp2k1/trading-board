@@ -563,3 +563,17 @@ html[data-portfolio] .contribution-list > li { padding: 0 .25rem; border-top: 1p
 }
 [data-holding-drawer-quote] { display: contents; }
 #refresh-valuations[aria-disabled="true"] { opacity: .55; }
+
+html[data-portfolio]:is([data-board-theme="slate"], [data-board-theme="linen"]) {
+  & :is(body, .mono) { font-family: "Segoe UI", "Microsoft YaHei UI", sans-serif; font-variant-numeric: tabular-nums; }
+  & :is(.card, .btn-outline, .btn-ink, .seg-wrap, .field-input) { border-radius: 5px; }
+  & .portfolio-holdings tbody tr:hover { background-color: var(--bg-hover); }
+  & .portfolio-holdings th { font-weight: 500; color: var(--text-faint); }
+  & .portfolio-holdings td { font-variant-numeric: tabular-nums; }
+}
+
+html[data-portfolio][data-embed="1"] main.space-y-5 > :not([hidden]) ~ :not([hidden]) { margin-top: .5rem; }
+
+html[data-portfolio]:is([data-board-theme="slate"], [data-board-theme="linen"]) .seg-active {
+  color: var(--accent); background: var(--accent-soft); border-color: transparent;
+}

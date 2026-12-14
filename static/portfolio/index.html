@@ -4,7 +4,9 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>资产统一驾驶舱 · Portfolio Cockpit</title>
-  <link rel="stylesheet" href="/portfolio/cockpit.css">
+  <link rel="stylesheet" href="/portfolio/cockpit.css?v=0.8.52">
+  <link rel="stylesheet" href="/holdings-views.css?v=0.8.52">
+  <link rel="stylesheet" href="/reconcile.css?v=0.8.52">
 </head>
 <body class="min-h-screen flex flex-col">
 
@@ -38,6 +40,7 @@
 
       <!-- Right: Contextual Drawer Triggers & Utility Icons -->
       <div class="flex items-center gap-2 shrink-0">
+        <button type="button" id="btn-reconcile" onclick="window.openReconcile()" class="btn-ink rounded-lg px-2.5 py-1.5 text-xs">粘贴对账</button>
         <details id="portfolio-tools" class="portfolio-tools">
           <summary class="btn-outline rounded-lg px-2.5 py-1.5 text-xs">持仓管理</summary>
           <div>
@@ -93,9 +96,9 @@
     <!-- 1. KPI STRIP (4 Equal Cards) -->
     <section id="kpi-strip" class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4"></section>
 
-    <section class="card rounded-xl contribution-card" aria-labelledby="contribution-title">
+    <details class="card rounded-xl contribution-card">
+      <summary class="analysis-toggle">组合盈亏贡献</summary>
       <div class="contribution-header">
-        <h2 id="contribution-title" class="text-sm font-semibold">组合盈亏贡献</h2>
         <span id="contribution-coverage" class="text-muted"></span>
       </div>
       <select id="contribution-period" class="field-input rounded-lg" aria-label="贡献口径与期间" onchange="renderContributions(true)" hidden></select>
@@ -104,13 +107,11 @@
         <summary>全部贡献</summary>
         <ul id="contribution-list" class="contribution-list"></ul>
       </details>
-    </section>
+    </details>
 
-    <!-- 2. ASYMMETRIC TWO-COLUMN BOARD (~68% Left / ~32% Right) -->
-    <section class="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+    <section class="holdings-workspace">
 
-      <!-- LEFT COLUMN (8 cols): UNIFIED HOLDINGS TABLE -->
-      <div class="lg:col-span-8 card rounded-xl overflow-hidden">
+      <div class="card rounded-xl overflow-hidden">
         <!-- Table Header Toolbar -->
         <div class="holdings-toolbar border-b border-hair">
           <div class="holdings-toolbar-controls">
@@ -124,18 +125,15 @@
               <button data-f="场外" onclick="setFilterChannel('场外')" class="px-2 py-1 rounded-md font-medium text-muted hover:text-main">场外</button>
               <button data-f="dca" onclick="setFilterChannel('dca')" class="px-2 py-1 rounded-md font-medium text-muted hover:text-main">定投</button>
             </div>
+            <select id="holding-view" class="field-input rounded-lg text-xs" aria-label="持仓视角" onchange="setHoldingView(this.value)">
+              <option value="underlying">合并底层</option>
+              <option value="product">产品明细</option>
+              <option value="account">按账户</option>
+              <option value="contribution">收益贡献</option>
+            </select>
             <div class="holding-search relative">
               <svg class="w-3.5 h-3.5 text-faint absolute left-2.5 top-1/2 -translate-y-1/2" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
-              <input id="search-input" oninput="setSearchQuery(this.value)" type="text" aria-label="搜索持仓" placeholder="名称或代码" class="field-input w-full rounded-lg pl-8 pr-3 py-1.5 text-xs" />
-            </div>
-            <div class="flex flex-wrap items-center gap-2 whitespace-nowrap">
-              <!-- Merge Same Underlying Toggle Switch -->
-              <label class="flex items-center gap-2 px-2.5 py-1.5 rounded-lg border border-hair subtle-bg cursor-pointer select-none">
-                <span class="text-xs font-medium">合并标的</span>
-                <button type="button" id="toggle-merge" aria-label="合并同底层标的" aria-pressed="true" onclick="toggleMergeUnderlying()" data-on="true" class="switch-track relative inline-flex h-4 w-8 rounded-full p-0.5">
-                  <span class="switch-thumb inline-block h-3 w-3 rounded-full"></span>
-                </button>
-              </label>
+              <input id="search-input" oninput="setSearchQuery(this.value)" type="search" aria-label="搜索持仓" placeholder="名称、代码或账户" class="field-input w-full rounded-lg pl-8 pr-3 py-1.5 text-xs" />
             </div>
           </div>
 
@@ -156,8 +154,8 @@
             <thead>
               <tr class="border-b border-hair subtle-bg text-[11px] font-medium text-muted">
                 <th scope="col" class="pl-4 pr-2">标的</th>
-                <th scope="col" class="px-2 text-right" title="市值与组合占比">市值</th>
-                <th scope="col" class="px-2 text-right" title="持有份额与单位成本">份额</th>
+                <th scope="col" class="px-2 text-right" title="市值与组合占比">市值 / 仓位</th>
+                <th scope="col" class="px-2 text-right" title="持有份额与单位成本">份额 / 成本</th>
                 <th scope="col" id="holding-pnl-label" class="px-2 text-right">估算盈亏</th>
                 <th scope="col" class="pl-2 pr-4 text-right">浮盈</th>
               </tr>
@@ -167,8 +165,8 @@
         </div>
       </div>
 
-      <!-- RIGHT COLUMN (4 cols): STACKED MODULAR CARDS -->
-      <div class="lg:col-span-4 space-y-5">
+      <details class="holdings-planning">
+        <summary class="analysis-toggle">资产配置与定投计划</summary>
 
         <!-- Card 1: 资产配置与再平衡偏离 -->
         <div class="card rounded-xl p-4">
@@ -194,7 +192,7 @@
           <div id="upcoming-dca-feed" class="space-y-2.5"></div>
         </div>
 
-      </div>
+      </details>
     </section>
   </main>
 
@@ -238,7 +236,8 @@
   <!-- ========================================================================
        APPLICATION LOGIC & REACTIVE STATE STORE
        ======================================================================== -->
-  <script src="/portfolio/api.js?v=0.8.51"></script>
-  <script src="/portfolio/cockpit.js?v=0.8.51"></script>
+  <script src="/portfolio/api.js?v=0.8.52"></script>
+  <script src="/portfolio/cockpit.js?v=0.8.52"></script>
+  <script src="/reconcile.js?v=0.8.52"></script>
 </body>
 </html>

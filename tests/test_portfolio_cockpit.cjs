@@ -17,6 +17,7 @@ function cockpit(search = '', { hidden = false, call = () => new Promise(() => {
     hidden,
     documentElement: { dataset: {} },
     addEventListener() {},
+    querySelectorAll() { return []; },
     getElementById(id) {
       if (!nodes.has(id)) {
         const attrs = new Map();
@@ -104,10 +105,52 @@ test('embedded portfolio reports independently scoped amounts, coverage, sort fi
   assert.equal(privateSummary.value, null);
   assert.equal(privateSummary.dailyPnl, null);
   assert.equal(privateSummary.positions[0].weight, null);
+  assert.equal(privateSummary.positions[0].dailyBaseline, null);
   assert.equal(privateSummary.positions[0].changePct, 50);
   assert.deepEqual(privateSummary.positions[0].navHistory, [['2026-11-30', 3]]);
   run('togglePrivacy()');
   assert.deepEqual(latest(), { type: 'portfolio-settings', privacy: false });
+});
+
+test('shared views synchronize filters and drill-down, keep accounts separate, and rank within periods', () => {
+  const run = cockpit('?embed=1&privacy=0');
+  const rows = () => run("document.getElementById('holdings-tbody').innerHTML");
+  const change = { type: 'portfolio-view', channel: 'all', view: 'account' };
+  run.receive(change, { origin: 'https://example.org' });
+  assert.equal(run('holdingView()'), 'underlying');
+  run.receive(change);
+  run(`
+    useSnapshot({preferences: {mergeUnderlying: true}}, true);
+    for (const [id, account, pnl, start] of [
+        ['a', '<账户>', -2, '2026-12-01'], ['b', '<账户>', 3, '2026-12-01'],
+        ['c', '乙', 20, '2026-11-30'], ['d', '', null, null]]) {
+      state.holdings.push({id, account, name: id, code: id, channel: '场内', shares: 10, avgCost: 1, underlying: '指数'});
+      state.valuations[id] = {intraday: {method: 'market', price: 2, marketValue: 20, periodComparable: pnl !== null,
+          periodPnl: pnl, periodStartDate: start, periodEndDate: '2026-12-02'}};
+    }
+    state.dcaPlans = [{holdingId: 'c', active: true, amount: 1, freq: '每周'}];
+    renderAll();
+  `);
+  assert.equal(run('holdingView()'), 'account');
+  assert.match(rows(), /&lt;账户&gt;/);
+  assert.match(rows(), /未指定账户/);
+  assert.doesNotMatch(rows(), /<账户>|holding:a/);
+  run.receive({ type: 'portfolio-group', key: 'account:<账户>', toggled: true });
+  assert.match(rows(), /holding:a/);
+  run("toggleGroupExpand('account:<账户>')");
+  assert.equal(run.messages.at(-1).data.toggled, false);
+  assert.doesNotMatch(rows(), /holding:a/);
+  run("setHoldingView('contribution')");
+  assert.equal(run.messages.at(-1).data.view, 'contribution');
+  assert.match(rows(), /holding:b[\s\S]+holding:a[\s\S]+holding:c[\s\S]+未纳入排名/);
+  assert.doesNotMatch(rows(), /holding:d/);
+  run("setFilterChannel('dca')");
+  assert.equal(run.messages.at(-1).data.channel, 'dca');
+  assert.match(rows(), /holding:c/);
+  assert.doesNotMatch(rows(), /holding:[abd]/);
+  run.receive({ ...change, view: 'product' });
+  assert.match(rows(), /holding:d/);
+  assert.doesNotMatch(rows(), /data-holding-group/);
 });
 
 test('embedded portfolio bridges OTC public metadata and estimate while keeping privacy intact', () => {
