@@ -40,8 +40,12 @@ code { background: #1a1408; padding: 0 4px; }
 #clocks span b { color: var(--white); font-weight: normal; }
 
 /* 指数条 */
-#ticker { flex: none; overflow: hidden; border-bottom: 1px solid var(--line); }
-#tickerRail, #tickerItems, #tickerRepeat:not([hidden]) { display: flex; flex: none; width: max-content; }
+#ticker { position: relative; flex: none; overflow: hidden; border-bottom: 1px solid var(--line); }
+#tickerRail, #tickerItems, #tickerRepeat { display: flex; flex: none; width: max-content; }
+#tickerRepeat[hidden] { position: absolute; inset: 0 auto auto 0; visibility: hidden; pointer-events: none; }
+#ticker.expanded :is(#tickerRail, #tickerItems) { width: 100%; }
+#ticker.expanded #tickerItems { flex-wrap: wrap; }
+#ticker.expanded .tk { min-width: 0; flex: 1 0 auto; box-shadow: inset 0 -1px var(--line); }
 .tk { flex: none; padding: 4px 12px; cursor: pointer; border-right: 1px solid var(--line);
   display: flex; justify-content: space-between; gap: 6px; white-space: nowrap; }
 .tk:hover { background: var(--hl); }
@@ -50,7 +54,7 @@ code { background: #1a1408; padding: 0 4px; }
 .tk .p small { font-size: 0.88rem; }
 
 /* 三栏 */
-main { flex: 1; display: grid; grid-template-columns: min(var(--leftW, 27rem), 42%) minmax(0, 1fr) min(25.6rem, 25%);
+main { flex: 1; display: grid; grid-template-columns: min(var(--leftW, clamp(23rem, 25vw, 30rem)), 42%, calc(100% - min(24vw, 28rem) - 35rem)) minmax(0, 1fr) min(28rem, 24vw);
   grid-template-rows: minmax(0, 1fr); min-height: 265px; gap: 1px; background: var(--line); }
 .panel { background: var(--panel); min-width: 0; min-height: 0; display: flex; flex-direction: column; }
 #terminalModes[hidden], #terminalHoldings[hidden], #terminalPortfolio[hidden],
@@ -93,6 +97,9 @@ main { flex: 1; display: grid; grid-template-columns: min(var(--leftW, 27rem), 4
 .quote-history-date { display: block; margin-top: .32rem; text-align: right; }
 .quote-error { margin: .3rem 0 0; overflow-wrap: anywhere; }
 @container (min-width: 17rem) {
+  .quote-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}
+@container (min-width: 22rem) {
   .quote-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); }
 }
 @container (min-width: 23rem) {
@@ -128,6 +135,11 @@ main { flex: 1; display: grid; grid-template-columns: min(var(--leftW, 27rem), 4
 #chartReading:not([hidden]) { display: flex; align-items: center; flex-wrap: wrap; gap: .38rem .9rem;
   padding: .65rem .75rem; color: var(--white); background: var(--input); font-variant-numeric: tabular-nums;
   border-bottom: 1px solid var(--line); font-size: .94rem; }
+#center { container: price-pane / inline-size; }
+@container price-pane (max-width: 46rem) {
+  #chartReading:not([hidden]) { gap: .3rem .5rem; padding: .48rem .55rem; }
+  #center #chartReading span { padding-left: .45rem; }
+}
 #chartReading small { color: var(--muted); }
 #chartReading strong { color: var(--accent); }
 #chartReading span { padding-left: .8rem; border-left: 1px solid var(--line); }
@@ -171,7 +183,7 @@ dialog textarea { width: 100%; margin: 6px 0; color: var(--white); }
 .ph .pn { display: none; }
 /* 窗口太窄时收起右栏，再窄收起左栏 */
 @container board (max-width: max(1100px, 84.6rem)) {
-  main { grid-template-columns: min(var(--leftW, 24rem), 42%) minmax(0, 1fr); }
+  main { grid-template-columns: min(var(--leftW, clamp(20rem, 32vw, 25rem)), 42%) minmax(0, 1fr); }
   #right { display: none; }
 }
 @container board (max-width: max(700px, 53.84rem)) {
@@ -181,7 +193,6 @@ dialog textarea { width: 100%; margin: 6px 0; color: var(--white); }
   #center { grid-row: 1; }
   #left { grid-row: 2; }
   #clocks, .vsplit, #cCode { display: none; }
-  #ticker { max-height: 4.5rem; }
 }
 #zoomtip { position: fixed; right: 12px; top: 40px; background: var(--head); color: #000; padding: 2px 10px; font-weight: 700;
   opacity: 0; transition: opacity .2s; pointer-events: none; z-index: 102; }
@@ -278,7 +289,7 @@ body[data-theme="graphite"] #cName, body[data-theme="graphite"] .big { color: va
 #watchScroll { flex: 1; min-height: 0; overflow: auto; scrollbar-gutter: stable; }
 #watch, #watch thead, #watch tbody { display: block; }
 #watch { color: var(--white); font-variant-numeric: tabular-nums;
-  --watch-left-columns: minmax(0, 1fr) minmax(0, 1.1fr);
+  --watch-left-columns: minmax(0, 1.18fr) minmax(0, 1fr);
   --watch-right-columns: 4.7rem 5.15rem;
   --watch-gap: .35rem;
   --watch-inset-start: .8rem;
@@ -317,6 +328,7 @@ body.wl-nospark #watch { --watch-left-columns: minmax(0, 1fr); }
 #watch tr:hover .watch-name, #watch tr:focus-within .watch-name { margin-right: .95rem; }
 #watch tr:hover .watch-remove, .watch-remove:focus-visible { opacity: 1; }
 .watch-meta { min-height: 1.05rem; }
+.watch-meta small { flex: none; white-space: nowrap; }
 .watch-code { flex: 0 1 auto; min-width: 0; color: var(--watch-quiet); font-size: .85rem; line-height: 1.15; }
 .watch-spark { min-width: 0; }
 .watch-spark .sp { display: block; width: 100%; height: 1.8rem; }
@@ -347,7 +359,7 @@ body.wl-dense .watch-spark .sp { height: 1.12rem; }
 .leftfoot button:hover { border-color: var(--head); background: var(--hl); color: var(--white); }
 
 @container (max-width: 21rem) {
-  #watch { --watch-left-columns: minmax(0, 1.3fr) minmax(0, 1fr);
+  #watch { --watch-left-columns: minmax(0, 1.5fr) minmax(0, 1fr);
     --watch-right-columns: 3.25rem 5.5rem;
     --watch-inset-start: .55rem; --watch-inset-end: .35rem; }
   #watch tbody tr { grid-template-rows: 1fr 1fr; row-gap: .14rem; }

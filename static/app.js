@@ -345,13 +345,48 @@ function renderTicker() {
     return `<div class="tk${fut ? " fut" : ""}" data-s="${s}" title="${watchText(hint)}"><span class="n">${info.state === "closed" ? "" : quoteBadge(info)} ${n}${fut ? "<sup>夜</sup>" : ""}</span>
       <span class="p ${cls(q.pct)}">${fmt(q.price)} <small>${pctStr(q.pct)}</small></span></div>`;
   }).join("");
-  $("#tickerItems").innerHTML = html;
+  const items = $("#tickerItems");
+  const previous = Array.from(items.children, item => item.style.flexBasis);
+  items.innerHTML = html;
+  // Preserve the last layout until the next measurement, including mid-frame quote updates.
+  for (let i = 0; i < items.children.length; i++) {
+    if (previous[i]) items.children[i].style.flexBasis = previous[i];
+  }
   $("#tickerRepeat").innerHTML = html;
+  scheduleTickerLayout();
+}
+
+// Keep a readable price pane even when the toolbar wraps or watchlist stacks.
+function tickerLayout(width, budget, rowHeight, widths) {
+  if (!width || !rowHeight || widths.length < 2) return [];
+  if (widths.reduce((a, b) => a + b, 0) <= width) return [];
+  const limit = Math.min(widths.length, Math.floor(budget / rowHeight));
+  for (let rows = 2; rows <= limit; rows++) {
+    const sizes = [];
+    for (let start = 0, left = rows; left; left--) {
+      const count = Math.ceil((widths.length - start) / left);
+      const row = widths.slice(start, start + count);
+      // Let long labels keep their natural width, share the remainder equally.
+      if (row.reduce((a, b) => a + b, 0) > width) break;
+      let room = width, cells = count;
+      for (const w of [...row].sort((a, b) => b - a)) {
+        if (w <= room / cells) break;
+        room -= w;
+        cells--;
+      }
+      const share = cells ? room / cells : 0;
+      sizes.push(...row.map(w => Math.floor(Math.max(w, share) * 16) / 16));
+      start += count;
+    }
+    if (sizes.length === widths.length) return sizes;
+  }
+  return [];
 }
 
 // Animate the persistent rail, so price refreshes never restart the marquee.
 function setupTicker() {
   const strip = $("#ticker"), rail = $("#tickerRail"), items = $("#tickerItems"), repeat = $("#tickerRepeat");
+  const frame = $("#chartFrame");
   const reduced = window.matchMedia?.("(prefers-reduced-motion: reduce)");
   const msPerPixel = 1000 / 36;
   let motion, span = 0;
@@ -361,9 +396,24 @@ function setupTicker() {
     else motion.play();
   }
   function fit() {
-    const width = items.getBoundingClientRect().width;
-    const available = strip.getBoundingClientRect().width;
-    if (!available || width <= available) {
+    // The duplicate always measures the natural, unwrapped row, even in grid mode.
+    const { width, height } = repeat.getBoundingClientRect();
+    const available = strip.clientWidth;
+    const font = parseFloat(getComputedStyle(strip).fontSize);
+    const chartSpace = frame.clientHeight + strip.offsetHeight - 1;
+    const stacked = frame.clientWidth === available;
+    const reserve = stacked ? 24 * font : Math.max(28 * font, Math.min(36 * font, frame.clientWidth * 0.6));
+    const budget = Math.min(chartSpace - reserve, innerHeight * 0.21);
+    const widths = Array.from(repeat.children, el => el.getBoundingClientRect().width);
+    const sizes = tickerLayout(available, budget, height, widths);
+    const expanded = sizes.length > 0;
+    strip.classList.toggle("expanded", expanded);
+    if (expanded) {
+      for (let i = 0; i < sizes.length; i++) items.children[i].style.flexBasis = sizes[i] + "px";
+    } else if (items.firstElementChild?.style.flexBasis) {
+      for (const el of items.children) el.style.removeProperty("flex-basis");
+    }
+    if (!available || width <= available || expanded) {
       motion?.cancel();
       motion = null;
       repeat.hidden = true;
@@ -380,8 +430,15 @@ function setupTicker() {
     motion.currentTime = offset;
     sync();
   }
-  const observer = new ResizeObserver(fit);
-  observer.observe(items);
+  let pending = false;
+  function scheduleFit() {
+    if (pending) return;
+    pending = true;
+    requestAnimationFrame(() => { pending = false; fit(); });
+  }
+  const observer = new ResizeObserver(scheduleFit);
+  observer.observe(repeat);
+  observer.observe(frame);
   observer.observe(strip);
   strip.addEventListener("mouseenter", sync);
   strip.addEventListener("mouseleave", sync);
@@ -394,8 +451,9 @@ function setupTicker() {
     motion.currentTime = ((motion.currentTime + delta * msPerPixel) % duration + duration) % duration;
     e.preventDefault();
   }, { passive: false });
+  return scheduleFit;
 }
-setupTicker();
+const scheduleTickerLayout = setupTicker();
 $("#ticker").addEventListener("click", (e) => {
   const el = e.target.closest(".tk"); if (el) select(el.dataset.s);
 });
@@ -994,15 +1052,19 @@ const chart = (() => {
   catch (error) { console.warn("主图初始化失败", error); return null; }
 })();
 let chartData = null, renderingChart = false, volumePane = null;
-let fittedBarCount = 0, volumeShare = 0.18;
+let fittedBarCount = 0, volumeShare = null;
 function volumeHeight() {
   const height = $("#chart").clientHeight;
-  return Math.max(32, Math.min(height - 55, Math.round(height * volumeShare)));
+  const auto = Math.max(48, Math.min(170, height * 0.18));
+  return Math.max(32, Math.min(height - 55, Math.round(volumeShare == null ? auto : height * volumeShare)));
 }
 function fitChartViewport() {
   const width = chart.getSize(PRICE_PANE, "main").width;
   if (!width || !fittedBarCount) return;
-  chart.setBarSpace(Math.max(1, Math.min(50, width / (fittedBarCount + 4))));
+  const font = parseFloat(getComputedStyle($("#chart")).fontSize);
+  const count = chartData?.type === "line" ? fittedBarCount :
+    Math.min(fittedBarCount, Math.max(32, Math.floor(width / (font * 0.41))));
+  chart.setBarSpace(Math.max(1, Math.min(50, width / (count + 4))));
   chart.setOffsetRightDistance(4 * chart.getBarSpace());
 }
 function resizeChartLayout() {
@@ -1209,7 +1271,7 @@ function renderChart(d, fit, key = shownKey) {
 
     if (fit || fittedBarCount) {
       const day = (t) => new Date(t).toISOString().slice(0, 10);
-      let count = Math.min(bars.length, 160);
+      let count = bars.length;
       if (intraday) {
         const latestDay = day(bars.at(-1).timestamp);
         count = 1;
