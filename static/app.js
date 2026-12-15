@@ -1116,7 +1116,8 @@ const inflight = new Map();            // key -> Promise
 const kkey = (s, p) => s + "|" + p;
 const isIntraday = (p) => p === "min" || /^m[0-9]+$/.test(p);
 const maxAge = (p) => (isIntraday(p) ? 10000 : 60000);
-const LS_KLINE_KEY = "board.cache.kline.v1";
+const LS_KLINE_KEY = "board.cache.kline.v2";
+const mainlandMinute = (s, p) => /^(sh|sz|bj)\d{6}$/.test(s) && (p === "m1" || p === "m5");
 
 function hydrateKlineCache() {
   try {
@@ -1124,7 +1125,10 @@ function hydrateKlineCache() {
     if (!raw || !raw.ts || Date.now() - raw.ts > 7 * 86400 * 1000 || typeof raw.items !== "object") return;
     for (const [k, d] of Object.entries(raw.items)) {
       if (k.endsWith("|month") && typeof d?.bars?.[0]?.time === "number") continue;
-      if (d?.bars?.length) klineCache.set(k, { d, at: 0 });
+      if (d?.bars?.length) {
+        if (mainlandMinute(...k.split("|"))) d.minuteWarning = "本地缓存，等待分钟线刷新";
+        klineCache.set(k, { d, at: 0 });
+      }
     }
   } catch {}
 }
@@ -1152,6 +1156,9 @@ function fetchKline(s, p) {
   if (inflight.has(k)) return inflight.get(k);
   const pr = fetch(`/api/kline?s=${encodeURIComponent(s)}&p=${p}`).then((r) => r.json()).then((d) => {
     if (d && d.bars && d.bars.length && !d.error) {
+      const prior = klineCache.get(k)?.d;
+      if (mainlandMinute(s, p) && prior?.bars.at(-1).time > d.bars.at(-1).time)
+        d = { ...prior, minuteWarning: "返回数据较旧，保留上次分钟线" };
       klineCache.set(k, { d, at: Date.now() });
       saveKlineCache(s, p, d);
     }
@@ -1328,11 +1335,16 @@ async function loadChart(fit = true) {
   if (failure || d?.error || !d?.bars?.length) {
     chartRetry = { key: k, after: Date.now() + maxAge(p) };
     if (!hit) $("#legend").textContent = "K线加载失败：" + (failure || d?.error || "无数据");
+    else if (mainlandMinute(s, p) && shownKey === k && chartData) {
+      hit.d.minuteWarning = chartData.minuteWarning = "刷新失败，保留上次分钟线";
+      showLegend();
+    }
     return;
   }
   if (chartRetry?.key === k) chartRetry = null;
   // 刷新时保留之前往左加载的更早历史
-  if (shownKey === k && chartData && chartData.bars.length) {
+  if (shownKey === k && chartData && chartData.bars.length &&
+      (!mainlandMinute(s, p) || chartData.source === d.source)) {
     const first = d.bars[0].time;
     const older = chartData.bars.filter((b) => b.time < first);
     if (older.length) { d = Object.assign({}, d, { bars: older.concat(d.bars) }); klineCache.set(k, { d, at: Date.now() }); }
@@ -1388,7 +1400,7 @@ function showLegend(param) {
   const d = chartData;
   window.chartGuide?.read?.(param?.dataIndex);
   const full = d.bars[param?.dataIndex] || d.bars.at(-1);
-  const tag = `<b style="color:var(--head)">${PNAME[state.period]}</b> <span class="muted">· ${d.source || ""}</span>`;
+  const tag = `<b style="color:var(--head)">${PNAME[state.period]}</b> <span class="muted">· ${d.source || ""}${d.minuteWarning ? " · 暂用旧数据" : ""}</span>`;
   const tstr = typeof full.time === "number" ? new Date(full.time * 1000).toISOString().slice(5, 16).replace("T", " ") : full.time;
   const guideOn = Boolean(window.chartGuide?.active?.());
   if (d.type === "line") {

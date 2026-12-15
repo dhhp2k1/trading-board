@@ -137,7 +137,27 @@
     return { title, parts, level, edge, hi, lo };
   }
 
-  if (typeof module !== "undefined") module.exports = { analyze, average, sessionAverages };
+  function pauseReason(period, bar, health, symbol, source) {
+    if (!Number.isFinite(bar.time)) return "缺少图表时间";
+    if (!health.asOf || !["ok", "closed"].includes(health.state))
+      return health.reason || "报价不可用";
+    const quote = health.asOf / 1000 + 28800;
+    const interval = Number(period.slice(1)) || 1;
+    // A 股午休不计入缺失分钟，跨日仍按实际时间判断。
+    const domestic = /^(sh|sz|bj)/.test(symbol);
+    // 收盘后腾讯仍会更新报价时间，常规分钟 K 只到 15:00。
+    const reference = domestic ? Math.min(quote, Math.floor(quote / 86400) * 86400 + 54000) : quote;
+    let lag = reference - bar.time;
+    if (domestic && Math.floor(quote / 86400) === Math.floor(bar.time / 86400))
+      lag -= Math.max(0, Math.min(quote % 86400, 46800) - Math.max(bar.time % 86400, 41400));
+    if (lag > (interval + 1) * 60)
+      return "图表滞后，报价时间 " + new Date(quote * 1000).toISOString().slice(5, 16).replace("T", " ");
+    if (domestic && source === "雅虎" && bar.time % 60 && bar.volume === 0)
+      return "末根带秒且成交量为零，数据待确认";
+    return "";
+  }
+
+  if (typeof module !== "undefined") module.exports = { analyze, average, sessionAverages, pauseReason };
   if (typeof document === "undefined") return;
   const button = document.querySelector("#btnGuide"), box = document.querySelector("#chartReading");
   if (!button || !box || !window.board) return;
@@ -164,16 +184,12 @@
     pinnedTime = history ? bars[i].time : null;
     const symbol = state.selected;
     const precision = quotes[symbol]?.fundType || /^(sh5|sz1)/.test(symbol) ? 3 : 2;
-    const result = analyze(state.period, bars, i, precision);
+    const reason = !history && isIntraday(state.period)
+      ? chartData.minuteWarning || pauseReason(state.period, bars[i], quoteHealth(symbol), symbol, chartData.source) : "";
+    const result = reason ? { title: "暂停解读", parts: [reason] } : analyze(state.period, bars, i, precision);
     const time = bars[i].time;
     const minute = isIntraday(state.period) && Number.isFinite(time);
     const stamp = minute ? new Date(time * 1000).toISOString().slice(5, 16).replace("T", " ") : history ? time : "最新";
-    if (!history && minute) {
-      const quoteTime = quoteAsOf(quotes[symbol]);
-      const interval = Number(state.period.slice(1)) || 1;
-      if (quoteTime && quoteTime / 1000 + 28800 - time > (interval + 1) * 60)
-        result.title = "图表滞后 · " + result.title;
-    }
     const text = [stamp, result.title, ...result.parts].join("|");
     if (lastText === text) return;
     lastText = text;
@@ -187,7 +203,7 @@
     add("strong", result.title);
     for (const part of result.parts) add("span", part);
     box.hidden = false;
-    box.title = (result.hi ? "此前区间 " + result.lo.toFixed(precision) + " 至 " + result.hi.toFixed(precision) + "，不含所选K线。" : "") +
+    box.title = reason || (result.hi ? "此前区间 " + result.lo.toFixed(precision) + " 至 " + result.hi.toFixed(precision) + "，不含所选K线。" : "") +
       (state.period === "min" && !valid(bars[i].avg) ? "估算均价按当日已有分钟收盘价和成交量加权。" : "") +
       "移动光标回看当时数据。最新一根可能尚未收盘。";
     setPriceReference(chart, "boardGuideEdge", result.edge || "", result.level ?? null, "#8d9bb4", [4, 4]);

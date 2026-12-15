@@ -28,9 +28,9 @@ import http_pool
 import quote_provider
 
 # 版本戳：每次发版改这里。顶栏会显示，桌面启动器也用它判断后台跑的是不是旧版本
-VERSION = "0.8.59"
+VERSION = "0.8.60"
 CHANNEL = "next"
-BUILD = "2026-12-15 14:29"
+BUILD = "2026-12-15 15:45"
 
 PORT = int(os.environ.get("BOARD_PORT", "8765"))
 ROOT = os.path.dirname(os.path.abspath(__file__))
@@ -622,11 +622,70 @@ def sparks(symbols):
     return out
 
 
+def sina_minutes(symbol, period):
+    scale = int(period[1:])
+    url = ("https://quotes.sina.cn/cn/api/json_v2.php/CN_MarketDataService.getKLineData"
+           f"?symbol={symbol}&scale={scale}&ma=no&datalen=1023")
+    rows = json.loads(http_get(url, timeout=3))
+    bars = []
+    for row in rows:
+        stamp = calendar.timegm(time.strptime(row["day"], "%Y-%m-%d %H:%M:%S"))
+        if stamp % (scale * 60):
+            raise ValueError("新浪分钟线时间未对齐")
+        bars.append({"time": stamp, **{key: float(row[key]) for key in ("open", "high", "low", "close")},
+                     "volume": float(row["volume"]) / 100})
+    return {"type": "candle", "bars": bars, "source": "新浪"}
+
+
+def mainland_minutes(symbol, period):
+    """按交易时钟验收，主源每次缓存到期重新尝试。时间均为北京时间显示坐标。"""
+    step = int(period[1:]) * 60
+    errors, best = [], None
+    sources = [("新浪", sina_minutes), ("东方财富", em_kline),
+               ("雅虎", lambda s, p: yahoo_kline(to_yahoo_symbol(s), p))]
+    for name, load in sources:
+        try:
+            data = load(symbol, period)
+            bars = data["bars"]
+            prev = 0
+            for bar in bars:
+                t = bar["time"]
+                o, h, low, c, v = (bar[k] for k in ("open", "high", "low", "close", "volume"))
+                if not (t > prev and t % 60 == 0 and 0 < low <= min(o, c) <= max(o, c) <= h
+                        and all(math.isfinite(x) for x in (o, h, low, c, v)) and v >= 0):
+                    raise ValueError("分钟线数据异常")
+                prev = t
+            if not bars:
+                raise ValueError("缺少分钟线")
+            session, reference = quote_provider._asia_session(symbol, time.time())
+            mark = reference + BJ_OFF
+            last = bars[-1]["time"]
+            # 新浪、东财以区间结束标记，正在形成的 K 线可领先当前时钟一个周期。
+            if last > (math.ceil(mark / step) * step if session == "open" else mark):
+                raise ValueError("分钟线时间超前")
+            if name == "雅虎" and (last % step or not bars[-1]["volume"]):
+                raise ValueError("雅虎末根未对齐或无成交量")
+            lag = mark - last
+            if session == "open" and 46800 <= mark % 86400 and last <= mark - mark % 86400 + 41400:
+                lag -= 5400
+            if lag <= (step + 60 if session == "open" else 0):
+                return data
+            if best is None or last > best["bars"][-1]["time"]:
+                best = data
+        except Exception as exc:
+            errors.append(f"{name}: {exc}")
+    if best:
+        return {**best, "minuteWarning": "图表滞后，暂无更新的分钟线"}
+    raise ValueError("；".join(errors))
+
+
 def kline(symbol, period):
     """period: min(分时) / m1 m5 m15 m30 m60（分钟K）/ day / week / month。
-    先请求东方财富；0.6 秒内没回来就同时请求备用源（腾讯 / 雅虎），谁先成功用谁。"""
+    沪深京 1/5 分钟按时效选源，其余周期先请求东财，0.6 秒后并发备用源。"""
     if period not in EM_KLT and period != "min":
         raise ValueError("不支持的周期: " + period)
+    if period in ("m1", "m5") and re.fullmatch(r"(sh|sz|bj)\d{6}", symbol):
+        return mainland_minutes(symbol, period)
     if not em_secids(symbol) or _em_breaker.is_open("eastmoney"):
         return fallback_kline(symbol, period)
     primary = POOL.submit(em_kline, symbol, period)
@@ -721,6 +780,11 @@ def yahoo_kline(ysym, period, period1=None, period2=None):
     for b in bars:  # 去重（雅虎偶尔给同一时间两条）
         dedup[b["time"]] = b
     bars = sorted(dedup.values(), key=lambda b: b["time"])
+    if period in ("m1", "m5") and ysym.endswith((".SS", ".SZ", ".BJ")):
+        # 雅虎会额外附一条带秒的即时快照，不能当成已成交的分钟 K。
+        bars = [b for b in bars if not (b["time"] % 60 and b["volume"] == 0)]
+        for bar in bars:
+            bar["volume"] /= 100
     return {"type": "line" if period == "min" else "candle", "bars": bars, "source": "雅虎"}
 
 

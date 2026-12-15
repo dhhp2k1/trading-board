@@ -49,3 +49,20 @@ test('per-period averages use complete windows only', () => {
     assert.equal(average(bars,n,2),null);
   }
 });
+
+test('intraday guide pauses for delayed bars and resumes after recovery', () => {
+  const { pauseReason } = require('../static/chart-guide.js');
+  const check = (period, time, quote, state = 'ok') => pauseReason(period,
+    {time, volume:0}, {state, asOf:(quote-28800)*1000}, 'sh600519', '雅虎');
+  for (const period of ['m1','m5']) {
+    assert.match(check(period,1797344728,1797345625), /滞后.*14:40/);
+    assert.match(check(period,1797344728,1797344730), /成交量/);
+    assert.equal(check(period,1797345600,1797345625), '');
+    assert.equal(check(period,41400,46830), '');
+    assert.match(check(period,41400,47700), /滞后/);
+  }
+  assert.ok(check('min',41400,41400,'stale'));
+  assert.equal(check('min',41400,41400,'closed'), '');
+  assert.equal(check('m1',54000,56700,'closed'), '');
+  assert.match(check('m5',53100,56700,'closed'), /滞后/);
+});
