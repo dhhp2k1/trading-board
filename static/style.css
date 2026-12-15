@@ -40,9 +40,8 @@ code { background: #1a1408; padding: 0 4px; }
 #clocks span b { color: var(--white); font-weight: normal; }
 
 /* 指数条 */
-#ticker { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 15rem), 1fr));
-  flex: 0 0 auto; max-height: 7rem; overflow: auto; border-bottom: 1px solid var(--line); }
-.tk { padding: 2px 8px; cursor: pointer; border-right: 1px solid #141414; border-bottom: 1px solid #141414;
+#ticker { display: flex; flex: none; overflow-x: auto; scrollbar-width: thin; border-bottom: 1px solid var(--line); }
+.tk { flex: none; padding: 2px 8px; cursor: pointer; border-right: 1px solid #141414; border-bottom: 1px solid #141414;
   display: flex; justify-content: space-between; gap: 6px; white-space: nowrap; }
 .tk:hover { background: var(--hl); }
 .tk .n { color: var(--text); overflow: hidden; text-overflow: ellipsis; }
@@ -125,8 +124,12 @@ main { flex: 1; display: grid; grid-template-columns: min(var(--leftW, 27rem), 4
 #chart.drawing canvas { cursor: crosshair; }
 #drawTools button[aria-pressed="true"] { background: var(--head); color: #000; }
 #legend { padding: 2px 6px; font-size: 0.92rem; height: 1.6rem; border-top: 1px solid var(--line); white-space: nowrap; overflow: hidden; }
-#chartReading { padding: 4px 7px; color: var(--white); background: var(--panel); font-size: .94rem; font-variant-numeric: tabular-nums; }
-#chartReading::before { content: "最新"; margin-right: .65em; color: var(--accent); font-weight: 600; }
+#chartReading:not([hidden]) { display: flex; align-items: center; flex-wrap: wrap; gap: .38rem .9rem;
+  padding: .65rem .75rem; color: var(--white); background: var(--input); font-variant-numeric: tabular-nums;
+  border-bottom: 1px solid var(--line); font-size: .94rem; }
+#chartReading small { color: var(--muted); }
+#chartReading strong { color: var(--accent); }
+#chartReading span { padding-left: .8rem; border-left: 1px solid var(--line); }
 #legend b { font-weight: normal; }
 
 footer { display: flex; flex-wrap: wrap; gap: 2px 8px; justify-content: space-between; padding: 2px 8px;
@@ -271,13 +274,6 @@ body[data-theme="graphite"] #cName, body[data-theme="graphite"] .big { color: va
 #terminalModes button { white-space: nowrap; }
 #watchGroup { min-width: 0; max-width: 100%; margin-left: auto; }
 
-#groupBrief { flex: 0 0 auto; padding: 5px 10px; border-bottom: 1px solid var(--line); }
-#groupBrief summary { cursor: pointer; }
-#groupBrief[open] summary { margin-bottom: 5px; }
-#groupBreadth, #groupBrief small { display: block; margin-bottom: 4px; }
-#groupBrief select { max-width: 100%; margin: 0 0 4px; }
-#groupBrief label { margin-right: 4px; }
-body.mini #groupBrief { display: none; }
 #watchScroll { flex: 1; min-height: 0; overflow: auto; scrollbar-gutter: stable; }
 #watch, #watch thead, #watch tbody { display: block; }
 #watch { color: var(--white); font-variant-numeric: tabular-nums;
@@ -471,13 +467,6 @@ body.mini #watch tr:hover .watch-name { margin-right: 0; }
 #industryBlock:not([hidden]) { margin-bottom: 3px; }
 #intradayContext button[aria-pressed="true"] { color: #68c9ff; }
 
-/* 辅助标注（全周期 3 条中文价位线 + 顶部日线趋势徽章） */
-.trend-badge { margin-left: auto; padding: 0 7px; font-size: .85rem; font-weight: 700;
-  background: rgba(0, 0, 0, .78); border: 1px solid rgba(255, 255, 255, .18); white-space: nowrap; }
-.trend-badge.strong { color: var(--up); border-color: color-mix(in srgb, var(--up) 55%, transparent); }
-.trend-badge.weak { color: var(--down); border-color: color-mix(in srgb, var(--down) 55%, transparent); }
-.trend-badge.range { color: var(--accent); border-color: color-mix(in srgb, var(--accent) 55%, transparent); }
-body[data-theme="graphite"] .trend-badge { background: var(--input); }
 .guide-ctl { display: flex; }
 #btnGuide { padding: 1px 8px; white-space: nowrap; }
 #btnGuide[aria-pressed="true"] { background: var(--head); color: #000; }

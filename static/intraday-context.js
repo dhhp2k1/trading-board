@@ -41,8 +41,8 @@
     if (data.size < 2) return;
     setChartLine(chart, "BoardSession", [...data.values()], "#68c9ff", 2);
   }
-  window.addEventListener("board:chart-clear", () => { removeLine(); chartKey = null; });
-  window.addEventListener("board:chart-ready", e => { chartKey=e.detail; draw(chartKey); });
+  window.addEventListener("board:chart-clear", () => { removeLine(); chartKey = null; if (state.period !== "min") box.hidden = true; });
+  window.addEventListener("board:chart-ready", e => { chartKey=e.detail; update(); draw(chartKey); });
   function plot(kind) {
     overlay = overlay === kind && state.period === "min" ? null : kind;
     el("industryPlot").setAttribute("aria-pressed", String(overlay === "industry"));
@@ -112,7 +112,7 @@
 
   async function load(kind, notify = false) {
     const overseas = kind === "session", sym=symbol, selected=reference;
-    if (!sym || (overseas ? !selected || state.period !== "min" : !stock(sym))) return;
+    if (!sym || state.period !== "min" || (overseas ? !selected || state.period !== "min" : !stock(sym))) return;
     const token=generation, key=[token,kind,selected].join("/");
     if (busy.has(key)) return;
     busy.set(key,true);
@@ -133,19 +133,21 @@
       }
     } finally {busy.delete(key);}
   }
+  let previousPeriod;
   function update() {
     const s=board.selected;
-    if(s===symbol) return;
+    if (s === symbol && state.period === previousPeriod) return;
+    previousPeriod = state.period;
     if (industryTimer) { clearTimeout(industryTimer); industryTimer = null; }
     symbol=s;generation++;overlay=null;removeLine();renderIndustry(null);renderSession(null);
     el("industryPlot").setAttribute("aria-pressed", "false");
-    box.hidden = !stock(s);
+    box.hidden = !stock(s) || state.period !== "min";
     reference = state.sessionRefs?.[s] || "";
     if (!Object.hasOwn(references,reference)) reference = "";
     overlay = reference ? "session" : null;
     notice = "";
     el("industryBlock").hidden = box.hidden;
-    if(stock(s)) {
+    if (!box.hidden) {
       el("industryMeta").textContent="正在查询行业与成分行情…";
       industryTimer = setTimeout(() => { industryTimer = null; load("industry"); }, 250);
     }

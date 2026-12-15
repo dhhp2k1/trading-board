@@ -346,6 +346,12 @@ function renderTicker() {
       <span class="p ${cls(q.pct)}">${fmt(q.price)} <small>${pctStr(q.pct)}</small></span></div>`;
   }).join("");
 }
+$("#ticker").addEventListener("wheel", e => {
+  const strip = e.currentTarget;
+  if (e.ctrlKey || e.deltaX || strip.scrollWidth <= strip.clientWidth) return;
+  strip.scrollLeft += e.deltaY;
+  e.preventDefault();
+}, { passive: false });
 $("#ticker").addEventListener("click", (e) => {
   const el = e.target.closest(".tk"); if (el) select(el.dataset.s);
 });
@@ -402,19 +408,6 @@ function watchName(symbol, quote) {
   }
   return label === first && words.length ? label + " · " + code : label;
 }
-function notifyGroupBrief(symbols) {
-  const usable = symbols.filter(s => ["ok", "closed"].includes(quoteHealth(s).state));
-  document.dispatchEvent(new CustomEvent("board:watch-quotes", {
-    detail: { symbols, quotes: Object.fromEntries(usable.map(s => [s, quotes[s]])),
-      reference: state.groupReference },
-  }));
-}
-
-document.addEventListener("board:group-reference", (event) => {
-  state.groupReference = event.detail;
-  save();
-});
-
 function renderWatch(prev = {}) {
   let list = [...(state.groups[state.group] || [])];
   if (state.sort) {
@@ -475,7 +468,6 @@ function renderWatch(prev = {}) {
   }).join("") : `<tr role="row" class="watch-empty"><td role="cell" colspan="${columns}">此分组暂无标的</td></tr>`;
   if (L.view === "heat") renderHeat(list);
   needSparks(list);
-  notifyGroupBrief(list);
 }
 
 /* ---------- 外观：主题 + 自选栏显示方式 ---------- */
@@ -1013,7 +1005,7 @@ function updateIopv() {
 const klineCache = new Map();          // key -> { d, at }
 const inflight = new Map();            // key -> Promise
 const kkey = (s, p) => s + "|" + p;
-const isIntraday = (p) => p === "min" || p.startsWith("m");
+const isIntraday = (p) => p === "min" || /^m[0-9]+$/.test(p);
 const maxAge = (p) => (isIntraday(p) ? 10000 : 60000);
 const LS_KLINE_KEY = "board.cache.kline.v1";
 
@@ -1022,6 +1014,7 @@ function hydrateKlineCache() {
     const raw = JSON.parse(localStorage.getItem(LS_KLINE_KEY));
     if (!raw || !raw.ts || Date.now() - raw.ts > 7 * 86400 * 1000 || typeof raw.items !== "object") return;
     for (const [k, d] of Object.entries(raw.items)) {
+      if (k.endsWith("|month") && typeof d?.bars?.[0]?.time === "number") continue;
       if (d?.bars?.length) klineCache.set(k, { d, at: 0 });
     }
   } catch {}
@@ -1191,7 +1184,7 @@ function renderChart(d, fit, key = shownKey) {
   shownKey = key;
   window.dispatchEvent(new CustomEvent("board:chart-ready", { detail: key }));
   drawOverlays();
-  showLegend(null);
+  showLegend(window.chartGuide?.cursor?.());
 }
 
 async function loadChart(fit = true) {
@@ -1282,6 +1275,7 @@ const PNAME = { min: "分时", m1: "1分", m5: "5分", m15: "15分", m30: "30分
 function showLegend(param) {
   if (!chartData) return;
   const d = chartData;
+  window.chartGuide?.read?.(param?.dataIndex);
   const full = d.bars[param?.dataIndex] || d.bars.at(-1);
   const tag = `<b style="color:var(--head)">${PNAME[state.period]}</b> <span class="muted">· ${d.source || ""}</span>`;
   const tstr = typeof full.time === "number" ? new Date(full.time * 1000).toISOString().slice(5, 16).replace("T", " ") : full.time;
@@ -1510,14 +1504,6 @@ function setSeg(sel, attr, val) {
 }
 document.querySelectorAll("#periods button").forEach((b) => {
   b.onclick = () => { clearChartEvent(); state.period = b.dataset.p; save(); setSeg("#periods", "p", state.period); loadChart(true); };
-});
-// 切换图形不重新拉数据，直接用当前数据重画，保留视野
-document.querySelectorAll("#ctypes button").forEach((b) => {
-  b.onclick = () => {
-    state.ctype = b.dataset.t; save(); setSeg("#ctypes", "t", state.ctype);
-    if (chartData && shownKey === kkey(state.selected, state.period)) renderChart(chartData, false);
-    else loadChart(true);
-  };
 });
 // 分时与分钟 K 每 10 秒刷新，日/周/月 每 60 秒刷新（中间由 patchLastBar 实时更新最后一根）
 function refreshChartIfDue() {
@@ -1875,7 +1861,7 @@ async function doUpdate() {
 
 /* ---------- 启动 ---------- */
 hydrateQuotesCache();
-setSeg("#periods", "p", state.period); setSeg("#ctypes", "t", state.ctype);
+setSeg("#periods", "p", state.period);
 renderTabs(); renderTicker(); renderWatch();
 select(state.selected, false, { skipRefresh: true });
 refresh(); startTimer();
@@ -2040,6 +2026,10 @@ $("#chart").addEventListener("contextmenu", (e) => {
     "-",
     { label: "周期", sub: Object.entries(PNAME).map(([p, n]) => ({ label: n, checked: state.period === p,
       action: () => { state.period = p; save(); setSeg("#periods", "p", p); loadChart(true); } })) },
+    ...(drawings ? [{ label: "划线", sub: [...document.querySelectorAll("#drawTools button")].map(button => ({
+      label: button.textContent, checked: button.getAttribute("aria-pressed") === "true",
+      disabled: button.disabled, action: () => button.click()
+    })) }] : []),
     { label: "图形", sub: [["candle", "蜡烛"], ["hollow", "空心蜡烛"], ["bar", "美国线"], ["line", "折线"]].map(([t, n]) => ({ label: n, checked: state.ctype === t,
       action: () => { state.ctype = t; save(); setSeg("#ctypes", "t", t); rr(); } })) },
     ...(window.chartGuide ? [{ label: "辅助价位线", checked: window.chartGuide.active(), action: () => window.chartGuide.toggle() }] : []),

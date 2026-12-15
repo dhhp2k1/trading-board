@@ -25,6 +25,18 @@ import portfolio_qdii  # noqa: E402
 import server  # noqa: E402
 
 
+class ChartPeriods(unittest.TestCase):
+    def test_month_is_calendar_not_minutes(self):
+        payload = {"timestamp": [1704067200], "meta": {"gmtoffset": 28800},
+                   "indicators": {"quote": [{"close": [10]}]}}
+        with mock.patch.object(server, "yahoo_chart", return_value=payload):
+            for period in ("month", "day", "week"):
+                self.assertEqual(server.yahoo_kline("TEST", period)["bars"][0]["time"], "2024-01-01")
+            self.assertIsInstance(server.yahoo_kline("TEST", "m1")["bars"][0]["time"], int)
+        with mock.patch.object(server, "tencent_kline", return_value={"source": "腾讯"}):
+            self.assertEqual(server.fallback_kline("sh600519", "month")["source"], "腾讯")
+
+
 class _RawRequest:
     def __init__(self, text):
         self.input = io.BytesIO(text)

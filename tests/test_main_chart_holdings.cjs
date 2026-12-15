@@ -347,7 +347,7 @@ test('Ctrl+wheel scales the main chart at the pointer without changing board zoo
     setZoom: zoom => pageZoom.push(zoom),
     addEventListener: (type, handler, options) => { listeners[type] = { handler, options }; },
   });
-  vm.runInContext(source('main-chart.js') + section('addEventListener("wheel",', 'applyZoom(false);'), sandbox);
+  vm.runInContext(source('main-chart.js') + section('addEventListener("wheel", (e) =>', 'applyZoom(false);'), sandbox);
   const { handler, options } = listeners.wheel;
   assert.equal(options.capture, true);
   assert.equal(options.passive, false);

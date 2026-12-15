@@ -28,9 +28,9 @@ import http_pool
 import quote_provider
 
 # 版本戳：每次发版改这里。顶栏会显示，桌面启动器也用它判断后台跑的是不是旧版本
-VERSION = "0.8.55"
+VERSION = "0.8.56"
 CHANNEL = "next"
-BUILD = "2026-12-15 13:13"
+BUILD = "2026-12-15 13:28"
 
 PORT = int(os.environ.get("BOARD_PORT", "8765"))
 ROOT = os.path.dirname(os.path.abspath(__file__))
@@ -422,6 +422,7 @@ def a_to_yahoo(code):  # sh600519 -> 600519.SS
 
 # ---------------- 东方财富：K 线主数据源（A 股 / 港股 / 美股 / 全球指数，含分钟线） ----------------
 EM_REF = "https://quote.eastmoney.com/"
+MINUTE_PERIODS = {"min", "m1", "m5", "m15", "m30", "m60"}
 EM_KLT = {"m1": 1, "m5": 5, "m15": 15, "m30": 30, "m60": 60, "day": 101, "week": 102, "month": 103}
 EM_INDEX = {"^DJI": "100.DJIA", "^IXIC": "100.NDX", "^GSPC": "100.SPX", "^N225": "100.N225",
             "^KS11": "100.KS11", "^GDAXI": "100.GDAXI", "^FTSE": "100.FTSE", "^HSI": "100.HSI",
@@ -505,7 +506,7 @@ def em_kline(symbol, period, end=None):
                     "prevClose": data.get("preClose"), "source": "东方财富"}
         data = em_get("/api/qt/stock/kline/get", {
             "secid": sid, "klt": EM_KLT[period], "fqt": 1, "end": end or "20500101",
-            "lmt": 1000 if period.startswith("m") else 800,
+            "lmt": 1000 if period in MINUTE_PERIODS else 800,
             "fields1": "f1,f2,f3", "fields2": "f51,f52,f53,f54,f55,f56"})
         if not data or not data.get("klines"):
             continue
@@ -523,7 +524,7 @@ def em_kline(symbol, period, end=None):
 
 def fallback_kline(symbol, period):
     errors = []
-    if symbol.startswith(("sh", "sz", "bj", "hk")) and (period == "min" or not period.startswith("m")):
+    if symbol.startswith(("sh", "sz", "bj", "hk")) and (period == "min" or period not in MINUTE_PERIODS):
         try:
             return tencent_kline(symbol, period)
         except Exception as e:  # noqa: BLE001
@@ -699,7 +700,7 @@ def yahoo_kline(ysym, period, period1=None, period2=None):
     ts = r.get("timestamp") or []
     q = (r.get("indicators") or {}).get("quote", [{}])[0]
     off = r["meta"].get("gmtoffset", 0)
-    intraday = period == "min" or period.startswith("m")
+    intraday = period in MINUTE_PERIODS
     bars = []
     for i, t in enumerate(ts):
         o, h, l, c, v = (q.get(k, [None] * len(ts))[i] for k in ("open", "high", "low", "close", "volume"))
@@ -1015,7 +1016,7 @@ class Handler(SimpleHTTPRequestHandler):
                     else:
                         return self.send_json({"error": "bad before"}, 400)
                     return self.send_json(cached(("k", s, p, before), 300, lambda: older_kline(s, p, bv)))
-                ttl = 10 if p.startswith("m") else 60
+                ttl = 10 if p in MINUTE_PERIODS else 60
                 return self.send_json(cached(("k", s, p), ttl, lambda: kline(s, p)))
             if u.path == "/api/fund-nav":
                 codes = urllib.parse.parse_qs(u.query, keep_blank_values=True).get("code", [])
