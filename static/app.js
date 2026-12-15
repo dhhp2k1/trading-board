@@ -1116,8 +1116,8 @@ const inflight = new Map();            // key -> Promise
 const kkey = (s, p) => s + "|" + p;
 const isIntraday = (p) => p === "min" || /^m[0-9]+$/.test(p);
 const maxAge = (p) => (isIntraday(p) ? 10000 : 60000);
-const LS_KLINE_KEY = "board.cache.kline.v2";
-const mainlandMinute = (s, p) => /^(sh|sz|bj)\d{6}$/.test(s) && (p === "m1" || p === "m5");
+const LS_KLINE_KEY = "board.cache.kline.v3";
+const mainlandChart = s => /^(sh|sz|bj)\d{6}$/.test(s);
 
 function hydrateKlineCache() {
   try {
@@ -1126,7 +1126,7 @@ function hydrateKlineCache() {
     for (const [k, d] of Object.entries(raw.items)) {
       if (k.endsWith("|month") && typeof d?.bars?.[0]?.time === "number") continue;
       if (d?.bars?.length) {
-        if (mainlandMinute(...k.split("|"))) d.minuteWarning = "本地缓存，等待分钟线刷新";
+        if (mainlandChart(k.split("|")[0])) d.minuteWarning = "本地缓存，等待行情刷新";
         klineCache.set(k, { d, at: 0 });
       }
     }
@@ -1157,8 +1157,8 @@ function fetchKline(s, p) {
   const pr = fetch(`/api/kline?s=${encodeURIComponent(s)}&p=${p}`).then((r) => r.json()).then((d) => {
     if (d && d.bars && d.bars.length && !d.error) {
       const prior = klineCache.get(k)?.d;
-      if (mainlandMinute(s, p) && prior?.bars.at(-1).time > d.bars.at(-1).time)
-        d = { ...prior, minuteWarning: "返回数据较旧，保留上次分钟线" };
+      if (mainlandChart(s) && prior?.bars.at(-1).time > d.bars.at(-1).time)
+        d = { ...prior, minuteWarning: "返回数据较旧，保留上次行情" };
       klineCache.set(k, { d, at: Date.now() });
       saveKlineCache(s, p, d);
     }
@@ -1335,8 +1335,8 @@ async function loadChart(fit = true) {
   if (failure || d?.error || !d?.bars?.length) {
     chartRetry = { key: k, after: Date.now() + maxAge(p) };
     if (!hit) $("#legend").textContent = "K线加载失败：" + (failure || d?.error || "无数据");
-    else if (mainlandMinute(s, p) && shownKey === k && chartData) {
-      hit.d.minuteWarning = chartData.minuteWarning = "刷新失败，保留上次分钟线";
+    else if (mainlandChart(s) && shownKey === k && chartData) {
+      hit.d.minuteWarning = chartData.minuteWarning = "刷新失败，保留上次行情";
       showLegend();
     }
     return;
@@ -1344,7 +1344,7 @@ async function loadChart(fit = true) {
   if (chartRetry?.key === k) chartRetry = null;
   // 刷新时保留之前往左加载的更早历史
   if (shownKey === k && chartData && chartData.bars.length &&
-      (!mainlandMinute(s, p) || chartData.source === d.source)) {
+      (!mainlandChart(s) || (chartData.source === d.source && chartData.adjustment === d.adjustment))) {
     const first = d.bars[0].time;
     const older = chartData.bars.filter((b) => b.time < first);
     if (older.length) { d = Object.assign({}, d, { bars: older.concat(d.bars) }); klineCache.set(k, { d, at: Date.now() }); }
@@ -1370,7 +1370,8 @@ async function loadOlder() {
   try {
     const d = await (await fetch(`/api/kline?s=${encodeURIComponent(s)}&p=${p}&before=${first}`)).json();
     if (shownKey !== k || k !== kkey(state.selected, state.period) || chartData !== d0) return;
-    const older = (d.bars || []).filter((b) => b.time < first);
+    const incompatible = mainlandChart(s) && !isIntraday(p) && d0.adjustment !== d.adjustment;
+    const older = incompatible ? [] : (d.bars || []).filter((b) => b.time < first);
     if (!older.length) { exhausted.add(k); showLegend(null); return; }
     const merged = Object.assign({}, d0, { bars: older.concat(d0.bars) });
     klineCache.set(k, { d: merged, at: (klineCache.get(k) || {}).at || Date.now() });
@@ -1400,7 +1401,8 @@ function showLegend(param) {
   const d = chartData;
   window.chartGuide?.read?.(param?.dataIndex);
   const full = d.bars[param?.dataIndex] || d.bars.at(-1);
-  const tag = `<b style="color:var(--head)">${PNAME[state.period]}</b> <span class="muted">· ${d.source || ""}${d.minuteWarning ? " · 暂用旧数据" : ""}</span>`;
+  const basis = mainlandChart(state.selected) && !isIntraday(state.period) && d.adjustment ? " · " + d.adjustment : "";
+  const tag = `<b style="color:var(--head)">${PNAME[state.period]}</b> <span class="muted">· ${d.source || ""}${basis}${d.minuteWarning ? " · 暂用旧数据" : ""}</span>`;
   const tstr = typeof full.time === "number" ? new Date(full.time * 1000).toISOString().slice(5, 16).replace("T", " ") : full.time;
   const guideOn = Boolean(window.chartGuide?.active?.());
   if (d.type === "line") {
@@ -1616,7 +1618,8 @@ function patchLastBar() {
   if (!Number.isFinite(price)) return;
   const bars = chartData.bars;
   const last = bars.at(-1);
-  if (last.close === price) return;
+  if (!last || chartData.minuteWarning || last.close === price ||
+      mainlandBarIssue(state.selected, last.time, quotes[state.selected], quoteHealth(state.selected))) return;
   last.close = price;
   last.high = Math.max(last.high, price);
   last.low = Math.min(last.low, price);

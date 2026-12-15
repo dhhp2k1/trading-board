@@ -150,7 +150,8 @@
     let lag = reference - bar.time;
     if (domestic && Math.floor(quote / 86400) === Math.floor(bar.time / 86400))
       lag -= Math.max(0, Math.min(quote % 86400, 46800) - Math.max(bar.time % 86400, 41400));
-    if (lag > (interval + 1) * 60)
+    const tolerance = domestic && source !== "雅虎" ? 120 : (interval + 1) * 60;
+    if (lag > tolerance)
       return "图表滞后，报价时间 " + new Date(quote * 1000).toISOString().slice(5, 16).replace("T", " ");
     if (domestic && source === "雅虎" && bar.time % 60 && bar.volume === 0)
       return "末根带秒且成交量为零，数据待确认";
@@ -184,12 +185,13 @@
     pinnedTime = history ? bars[i].time : null;
     const symbol = state.selected;
     const precision = quotes[symbol]?.fundType || /^(sh5|sz1)/.test(symbol) ? 3 : 2;
-    const reason = !history && isIntraday(state.period)
-      ? chartData.minuteWarning || pauseReason(state.period, bars[i], quoteHealth(symbol), symbol, chartData.source) : "";
+    const reason = history ? "" : chartData.minuteWarning || (isIntraday(state.period)
+      ? pauseReason(state.period, bars[i], quoteHealth(symbol), symbol, chartData.source)
+      : mainlandBarIssue(symbol, bars[i].time, quotes[symbol], quoteHealth(symbol), bars[i].close));
     const result = reason ? { title: "暂停解读", parts: [reason] } : analyze(state.period, bars, i, precision);
     const time = bars[i].time;
     const minute = isIntraday(state.period) && Number.isFinite(time);
-    const stamp = minute ? new Date(time * 1000).toISOString().slice(5, 16).replace("T", " ") : history ? time : "最新";
+    const stamp = minute ? new Date(time * 1000).toISOString().slice(5, 16).replace("T", " ") : history || reason ? time : "最新";
     const text = [stamp, result.title, ...result.parts].join("|");
     if (lastText === text) return;
     lastText = text;
@@ -238,7 +240,7 @@
   window.addEventListener("board:chart-ready", refresh);
   window.addEventListener("board:bar-patch", refresh);
   window.addEventListener("board:quote", () => {
-    if (ready() && isIntraday(state.period) && pinnedTime === null) read(null);
+    if (ready() && pinnedTime === null) read(null);
   });
   function cursor() {
     if (pinnedTime == null || !ready()) return null;

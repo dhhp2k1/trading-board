@@ -54,6 +54,19 @@ class MinuteTests(unittest.TestCase):
         self.assertIn("minuteWarning", self.read("m5", "13:15"))
         self.assertIn("minuteWarning", self.read("m5", "15:45"))
 
+    def test_hourly_uses_session_anchors(self):
+        for now, last in [("10:05", "10:30"), ("11:00", "11:30"), ("13:05", "14:00")]:
+            self.sina_minutes.side_effect = [sample(last)]
+            self.assertNotIn("minuteWarning", self.read("m60", now))
+        self.sina_minutes.side_effect = [sample("10:30")]
+        self.em_kline.side_effect = [sample("11:30", "东方财富")]
+        self.assertEqual(self.read("m60", "10:55")["source"], "东方财富")
+
+    def test_stale_tencent_line_fails_over(self):
+        self.em_kline.side_effect = [sample("14:40", "东方财富")]
+        with patch("server.tencent_kline", return_value=sample("14:25", "腾讯")):
+            self.assertEqual(self.read("min")["source"], "东方财富")
+
     def test_invalid_and_future_never_win(self):
         bad = sample("14:40")
         bad["bars"][0]["low"] = 12
@@ -74,6 +87,46 @@ class MinuteTests(unittest.TestCase):
 
 
 class ProviderTests(unittest.TestCase):
+    def test_eastmoney_adjustment_matches_period_including_older_bars(self):
+        for period, stamp_text, expected in (("m5", "2026-12-15 14:55", 0), ("week", "2026-12-15", 1)):
+            payload = {"klines": [stamp_text + ",10,11,12,9,50"]}
+            with patch("server.em_get", return_value=payload) as get:
+                data = server.em_kline("sh600519", period, "20261215")
+                self.assertEqual(get.call_args.args[1]["fqt"], expected)
+                self.assertEqual(data["adjustment"], "前复权" if expected else "不复权")
+
+    def test_tencent_regular_session_volume_and_average(self):
+        rows = ["0930 10 2 2000", "1500 12 5 5600", "1530 12 6 6800"]
+        raw = {"data": {"sh600519": {"data": [{"date":"20261215", "data":rows}]}}}
+        with patch("server.http_get", return_value=json.dumps(raw)):
+            bars = server.tencent_kline("sh600519", "min")["bars"]
+        self.assertEqual([b["volume"] for b in bars], [2, 3])
+        self.assertEqual(bars[-1]["avg"], 11.2)
+        self.assertEqual(bars[-1]["time"], stamp("15:00"))
+
+    def test_etf_qfq_keeps_history_and_restores_latest_precision(self):
+        old = ["2026-12-14", 4, 4, 4, 4, 55]
+        rounded = ["2026-12-15", 4.05, 4.07, 4.08, 4.05, 100]
+        exact = ["2026-12-15", 4.05, 4.065, 4.08, 4.048, 100]
+        payloads = [{"qfqday": [old, rounded]}, {"day": [exact]}]
+        with patch("server.http_get", side_effect=[json.dumps({"data":{"sh510300": d}}) for d in payloads]):
+            result = server.tencent_kline("sh510300", "day")
+        self.assertEqual(result["adjustment"], "前复权")
+        self.assertEqual([b["close"] for b in result["bars"]], [4, 4.065])
+        self.assertEqual(result["bars"][-1]["low"], 4.048)
+
+    def test_yahoo_daily_aggregation_avoids_duplicate_current_period(self):
+        ts = [server.bj_ts("2026-12-" + day + " 09:30") - server.BJ_OFF for day in ("11", "14", "15")]
+        q = dict(open=[9, 11, 13], close=[10, 12, 14], low=[8, 10, 12],
+                 high=[11, 15, 14], volume=[100, 200, 300])
+        raw = {"timestamp": ts, "meta":{"gmtoffset":server.BJ_OFF}, "indicators":{"quote":[q]}}
+        with patch("server.yahoo_chart", return_value=raw):
+            week = server.yahoo_kline("600519.SS", "week")["bars"]
+            month = server.yahoo_kline("600519.SS", "month")["bars"]
+        self.assertEqual(len(week), 2)
+        self.assertEqual(week[-1], dict(time="2026-12-15", open=11, close=14, low=10, high=15, volume=5))
+        self.assertEqual([b["volume"] for b in month], [6])
+
     def test_sina_fields(self):
         row = dict(day="2026-12-15 15:00:00", open="10", close="11", low="9", high="12", volume="80493")
         with patch("server.http_get", return_value=json.dumps([row])) as http:

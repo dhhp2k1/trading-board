@@ -28,9 +28,9 @@ import http_pool
 import quote_provider
 
 # 版本戳：每次发版改这里。顶栏会显示，桌面启动器也用它判断后台跑的是不是旧版本
-VERSION = "0.8.60"
+VERSION = "0.8.61"
 CHANNEL = "next"
-BUILD = "2026-12-15 15:45"
+BUILD = "2026-12-15 18:44"
 
 PORT = int(os.environ.get("BOARD_PORT", "8765"))
 ROOT = os.path.dirname(os.path.abspath(__file__))
@@ -504,8 +504,10 @@ def em_kline(symbol, period, end=None):
                 continue
             return {"type": "line" if period == "min" else "candle", "bars": bars,
                     "prevClose": data.get("preClose"), "source": "东方财富"}
+        # 沪深京分钟历史与实时成交价统一，避免向左加载时拼入前复权数据。
+        adjusted = not (period in MINUTE_PERIODS and symbol.startswith(("sh", "sz", "bj")))
         data = em_get("/api/qt/stock/kline/get", {
-            "secid": sid, "klt": EM_KLT[period], "fqt": 1, "end": end or "20500101",
+            "secid": sid, "klt": EM_KLT[period], "fqt": int(adjusted), "end": end or "20500101",
             "lmt": 1000 if period in MINUTE_PERIODS else 800,
             "fields1": "f1,f2,f3", "fields2": "f51,f52,f53,f54,f55,f56"})
         if not data or not data.get("klines"):
@@ -518,7 +520,8 @@ def em_kline(symbol, period, end=None):
             t = bj_ts(f[0]) if " " in f[0] else f[0]
             bars.append({"time": t, "open": float(f[1]), "close": float(f[2]), "high": float(f[3]),
                          "low": float(f[4]), "volume": float(f[5])})
-        return {"type": "candle", "bars": bars, "source": "东方财富"}
+        return {"type": "candle", "bars": bars, "source": "东方财富",
+                "adjustment": "前复权" if adjusted else "不复权"}
     raise ValueError("东方财富无数据")
 
 
@@ -622,27 +625,39 @@ def sparks(symbols):
     return out
 
 
+def minute_anchor(stamp):
+    # 上午自 09:30 起算，午休后自 13:00 重新起算，尤其不能将 10:30 对齐到整点。
+    midnight = stamp - stamp % 86400
+    return midnight + (34200 if stamp % 86400 < 46800 else 46800)
+
+
 def sina_minutes(symbol, period):
-    scale = int(period[1:])
+    scale = 1 if period == "min" else int(period[1:])
     url = ("https://quotes.sina.cn/cn/api/json_v2.php/CN_MarketDataService.getKLineData"
            f"?symbol={symbol}&scale={scale}&ma=no&datalen=1023")
     rows = json.loads(http_get(url, timeout=3))
     bars = []
     for row in rows:
         stamp = calendar.timegm(time.strptime(row["day"], "%Y-%m-%d %H:%M:%S"))
-        if stamp % (scale * 60):
+        if (stamp - minute_anchor(stamp)) % (scale * 60):
             raise ValueError("新浪分钟线时间未对齐")
         bars.append({"time": stamp, **{key: float(row[key]) for key in ("open", "high", "low", "close")},
                      "volume": float(row["volume"]) / 100})
-    return {"type": "candle", "bars": bars, "source": "新浪"}
+    if period == "min" and bars:
+        bars = [b for b in bars if b["time"] // 86400 == bars[-1]["time"] // 86400]
+        for bar in bars:
+            bar["value"] = bar["close"]
+    return {"type": "line" if period == "min" else "candle", "bars": bars, "source": "新浪"}
 
 
 def mainland_minutes(symbol, period):
     """按交易时钟验收，主源每次缓存到期重新尝试。时间均为北京时间显示坐标。"""
-    step = int(period[1:]) * 60
+    step = 60 if period == "min" else int(period[1:]) * 60
     errors, best = [], None
     sources = [("新浪", sina_minutes), ("东方财富", em_kline),
                ("雅虎", lambda s, p: yahoo_kline(to_yahoo_symbol(s), p))]
+    if period == "min":
+        sources = [("腾讯", tencent_kline), ("东方财富", em_kline), ("新浪", sina_minutes)]
     for name, load in sources:
         try:
             data = load(symbol, period)
@@ -661,14 +676,18 @@ def mainland_minutes(symbol, period):
             mark = reference + BJ_OFF
             last = bars[-1]["time"]
             # 新浪、东财以区间结束标记，正在形成的 K 线可领先当前时钟一个周期。
-            if last > (math.ceil(mark / step) * step if session == "open" else mark):
+            anchor = minute_anchor(mark)
+            ceiling = anchor + math.ceil((mark - anchor) / step) * step
+            if last > (ceiling if session == "open" else mark):
                 raise ValueError("分钟线时间超前")
-            if name == "雅虎" and (last % step or not bars[-1]["volume"]):
+            if name == "雅虎" and ((last - minute_anchor(last)) % step or not bars[-1]["volume"]):
                 raise ValueError("雅虎末根未对齐或无成交量")
             lag = mark - last
             if session == "open" and 46800 <= mark % 86400 and last <= mark - mark % 86400 + 41400:
                 lag -= 5400
-            if lag <= (step + 60 if session == "open" else 0):
+            # 结束时间标记的 K 线到下一周期后只留两分钟发布余量。
+            tolerance = step + 60 if name == "雅虎" else 120
+            if lag <= (tolerance if session == "open" else 0):
                 return data
             if best is None or last > best["bars"][-1]["time"]:
                 best = data
@@ -681,10 +700,10 @@ def mainland_minutes(symbol, period):
 
 def kline(symbol, period):
     """period: min(分时) / m1 m5 m15 m30 m60（分钟K）/ day / week / month。
-    沪深京 1/5 分钟按时效选源，其余周期先请求东财，0.6 秒后并发备用源。"""
+    沪深京盘中图按时效选源，其余周期先请求东财，0.6 秒后并发备用源。"""
     if period not in EM_KLT and period != "min":
         raise ValueError("不支持的周期: " + period)
-    if period in ("m1", "m5") and re.fullmatch(r"(sh|sz|bj)\d{6}", symbol):
+    if period in MINUTE_PERIODS and re.fullmatch(r"(sh|sz|bj)\d{6}", symbol):
         return mainland_minutes(symbol, period)
     if not em_secids(symbol) or _em_breaker.is_open("eastmoney"):
         return fallback_kline(symbol, period)
@@ -730,12 +749,22 @@ def tencent_kline(symbol, period):
                 continue
             # 按"显示时间"转成 UTC 秒数，图表横轴直接显示北京时间，不受本机时区影响
             ts = calendar.timegm(time.strptime(date + hhmm, "%Y%m%d%H%M"))
+            domestic = symbol.startswith(("sh", "sz", "bj"))
+            if domestic and hhmm > "1500":
+                continue
             total_vol = fnum(cumvol)
             vol = (total_vol - last_vol) if total_vol is not None else 0
             if total_vol is not None:
                 last_vol = total_vol
             bars.append({"time": int(ts), "value": pv, "open": pv, "high": pv, "low": pv, "close": pv,
                          "volume": max(vol, 0)})
+            # 腾讯沪深股票、基金累计量按手，累计额按元。指数成交额不能推导指数点位。
+            if (domestic and not symbol.startswith(("sh000", "sz399")) and
+                    len(fields) >= 4 and total_vol and total_vol > 0):
+                amount = fnum(fields[3])
+                avg = amount / (total_vol * 100) if amount else None
+                if avg and 0.65 * pv < avg < 1.35 * pv:
+                    bars[-1]["avg"] = avg
         return {"type": "line", "bars": bars, "source": "腾讯"}
     d = json.loads(http_get(
         f"https://web.ifzq.gtimg.cn/appstock/app/fqkline/get?param={symbol},{period},,,640,qfq"))
@@ -745,7 +774,21 @@ def tencent_kline(symbol, period):
              "low": float(r[4]), "volume": float(r[5])} for r in rows]
     if not bars:
         raise ValueError("腾讯K线为空")
-    return {"type": "candle", "bars": bars, "source": "腾讯"}
+    adjusted = bool(node.get("qfq" + period))
+    if adjusted and symbol.startswith(("sh5", "sz1")):
+        # 前复权最新一期与原价收盘相同，但腾讯可能将基金价格舍入至两位。
+        raw = json.loads(http_get(
+            f"https://web.ifzq.gtimg.cn/appstock/app/fqkline/get?param={symbol},{period},,,2,", timeout=3))
+        last = raw["data"][symbol][period][-1]
+        if last[0] != bars[-1]["time"] or abs(float(last[2]) - bars[-1]["close"]) > 0.00501:
+            raise ValueError("腾讯基金最新收盘时间或价格不一致")
+        bars[-1]["close"] = float(last[2])
+        if period == "day":
+            bars[-1].update(open=float(last[1]), high=float(last[3]), low=float(last[4]))
+        bars[-1]["high"] = max(bars[-1]["high"], bars[-1]["close"])
+        bars[-1]["low"] = min(bars[-1]["low"], bars[-1]["close"])
+    return {"type": "candle", "bars": bars, "source": "腾讯",
+            "adjustment": "前复权" if adjusted else "不复权"}
 
 
 YF_IV = {"min": ("5d", "1m"), "m1": ("5d", "1m"), "m5": ("1mo", "5m"), "m15": ("1mo", "15m"),
@@ -754,6 +797,23 @@ YF_IV = {"min": ("5d", "1m"), "m1": ("5d", "1m"), "m5": ("1mo", "5m"), "m15": ("
 
 
 def yahoo_kline(ysym, period, period1=None, period2=None):
+    domestic = ysym.endswith((".SS", ".SZ", ".BJ"))
+    if domestic and period in ("week", "month"):
+        # 雅虎周/月接口可能在完整周期后另附当日快照。以日线聚合，避免重复计算。
+        end = int(time.time())
+        start = end - 3660 * 86400 if period == "week" else 1
+        daily = yahoo_kline(ysym, "day", period1=start, period2=end)
+        groups = {}
+        for b in daily["bars"]:
+            day = date.fromisoformat(b["time"])
+            key = day.isocalendar()[:2] if period == "week" else (day.year, day.month)
+            if key not in groups:
+                groups[key] = dict(b)
+            else:
+                row = groups[key]
+                row.update(time=b["time"], close=b["close"], high=max(row["high"], b["high"]),
+                           low=min(row["low"], b["low"]), volume=row["volume"] + b["volume"])
+        return {**daily, "bars": list(groups.values()), "source": "雅虎日线合成"}
     rng, iv = YF_IV[period]
     r = yahoo_chart(ysym, rng, iv, period1=period1, period2=period2)
     ts = r.get("timestamp") or []
@@ -780,12 +840,14 @@ def yahoo_kline(ysym, period, period1=None, period2=None):
     for b in bars:  # 去重（雅虎偶尔给同一时间两条）
         dedup[b["time"]] = b
     bars = sorted(dedup.values(), key=lambda b: b["time"])
-    if period in ("m1", "m5") and ysym.endswith((".SS", ".SZ", ".BJ")):
+    if domestic:
         # 雅虎会额外附一条带秒的即时快照，不能当成已成交的分钟 K。
-        bars = [b for b in bars if not (b["time"] % 60 and b["volume"] == 0)]
+        if intraday:
+            bars = [b for b in bars if not (b["time"] % 60 and b["volume"] == 0)]
         for bar in bars:
             bar["volume"] /= 100
-    return {"type": "line" if period == "min" else "candle", "bars": bars, "source": "雅虎"}
+    return {"type": "line" if period == "min" else "candle", "bars": bars, "source": "雅虎",
+            **({"adjustment": "原始报价"} if domestic and not intraday else {})}
 
 
 def to_yahoo_symbol(symbol):
@@ -825,7 +887,8 @@ def older_kline(symbol, period, before):
             bars = [b for b in d["bars"] if b["time"] < before]
         except Exception:  # noqa: BLE001
             bars = []
-    return {"type": "line" if period == "min" else "candle", "bars": bars}
+    return {"type": "line" if period == "min" else "candle", "bars": bars,
+            **({"adjustment": "前复权"} if period not in MINUTE_PERIODS else {})}
 
 
 # ---------------- 搜索（腾讯智能提示） ----------------

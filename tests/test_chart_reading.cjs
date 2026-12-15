@@ -6,6 +6,19 @@ const bars = Array.from({length: 21}, (_, i) => ({
 }));
 const latest = patch => [...bars.slice(0, -1), {...bars.at(-1), ...patch}];
 
+test('mainland daily and aggregate bars cannot be patched across trading dates', () => {
+  const source = require('node:fs').readFileSync(require.resolve('../static/main-chart.js'), 'utf8');
+  const issue = require('node:vm').runInNewContext(source + '\nmainlandBarIssue');
+  const health = {state:'ok', asOf:Date.parse('2026-12-15T10:00:00+08:00')};
+  assert.equal(issue('sh600519', '2026-12-15', {}, health), '');
+  assert.match(issue('sh600519', '2026-12-14', {}, health), /交易日/);
+  assert.ok(issue('sz000001', '2026-12-15', {}, {...health,state:'stale'}));
+  assert.equal(issue('yf:AAPL', '2026-12-14', {}, health), '');
+  const closed = {...health, state:'closed', session:'closed'};
+  assert.match(issue('sh510300', '2026-12-15', {price:4.065}, closed, 4.07), /收盘价/);
+  assert.equal(issue('sh000001', '2026-12-15', {price:3627.56}, closed, 3627.564), '');
+});
+
 test('day range excludes the live bar and distinguishes failed breakouts', () => {
   const rejected = analyze('day', latest({high: 125, close: 119}));
   assert.equal(rejected.hi, 120);

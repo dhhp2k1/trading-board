@@ -12,6 +12,20 @@ function chartTimestamp(time) {
   return typeof time === "number" ? time * 1000 : Date.parse(time + "T00:00:00Z");
 }
 
+// 沪深京日线和周月聚合均以最近交易日标记，不能用新交易日价格改写旧记录。
+function mainlandBarIssue(symbol, time, quote, health, close) {
+  if (!/^(sh|sz|bj)\d{6}$/.test(symbol)) return "";
+  if (!health?.asOf || !["ok", "closed"].includes(health.state))
+    return health?.reason || "等待有效报价";
+  const day = quote?.sparkDay || new Date(health.asOf + 28800000).toISOString().slice(0, 10);
+  if (time !== day) return "K 线与报价交易日不一致，报价日 " + day;
+  if (health.session === "closed" && Number.isFinite(close) && Number.isFinite(quote?.price)) {
+    const tick = /^(sh5|sz1)/.test(symbol) || quote.fundType ? 0.001 : 0.01;
+    if (Math.abs(close - quote.price) > tick * 0.51) return "K 线收盘价与报价不一致";
+  }
+  return "";
+}
+
 function chartBar(bar, previous) {
   const close = bar.close ?? bar.value;
   return {
