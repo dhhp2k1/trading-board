@@ -4,11 +4,11 @@
   if (!root || !board) return;
 
   root.innerHTML = `<summary id="assetContextSummary">公告与日程</summary>
-    <div id="assetNews"></div>
+    <div id="assetNotices"></div>
     <div id="assetUpcoming"></div>
     <details class="asset-diagnostics"><summary>来源与接收延迟</summary><div id="assetDiagnostics"></div></details>`;
   const summary = document.getElementById("assetContextSummary");
-  const news = document.getElementById("assetNews");
+  const notices = document.getElementById("assetNotices");
   const upcoming = document.getElementById("assetUpcoming");
   const diagnostics = document.getElementById("assetDiagnostics");
   const dialog = document.getElementById("contextDialog");
@@ -88,21 +88,21 @@
     });
   }
 
-  function renderNews() {
-    const items = (current.news?.items || []).filter((item) => item.kind === "notice" && itemDate(item));
+  function renderNotices() {
+    const items = (current.notices?.items || []).filter((item) => item.kind === "notice" && itemDate(item));
     items.sort((a, b) => itemDate(b).localeCompare(itemDate(a)) || (b.time || 0) - (a.time || 0));
     const deduped = unique(items, (item) => `${itemDate(item)}|${comparable(item.title || item.text)}`);
     const rows = deduped.slice(0, 4).map((item) => {
       const src = [...new Set([item.srcName, ...(item.also || [])])].filter(Boolean).join(" / ");
       return itemRow(item.title || item.text, [absoluteTime(item.time) || itemDate(item), src].filter(Boolean).join(" · "), item.url);
     });
-    const pending = current.loadingNews ? "载入中" : current.newsError ? "来源暂不可用" : "";
-    const sources = current.news?.sources || [];
+    const pending = current.loadingNotices ? "载入中" : current.noticesError ? "来源暂不可用" : "";
+    const sources = current.notices?.sources || [];
     const empty = pending || (!sources.length ? "暂无公告来源" : sources.every((source) => !source.ok)
       ? "无法读取公告" : "暂无相关公告");
-    news.replaceChildren(section("公告", rows, empty));
-    current.visibleNews = deduped;
-    current.newsDuplicates = items.length - deduped.length;
+    notices.replaceChildren(section("公告", rows, empty));
+    current.visibleNotices = deduped;
+    current.noticesDuplicates = items.length - deduped.length;
   }
 
   function relevantEvent(event) {
@@ -131,21 +131,21 @@
 
   function renderDiagnostics() {
     const reports = [];
-    if (current.news) {
-      const stats = (current.news.sources || []).map((source) => `${source.name || source.id} ${source.ok ? `${source.count} 条` : "读取失败"}`);
+    if (current.notices) {
+      const stats = (current.notices.sources || []).map((source) => `${source.name || source.id} ${source.ok ? `${source.count} 条` : "读取失败"}`);
       if (stats.length) reports.push(stats.join(" · "));
-      const duplicates = (current.news.duplicates || 0) + (current.newsDuplicates || 0);
-      const shown = Math.min(current.visibleNews.length, 4);
-      reports.push([`显示 ${shown} 条`, `合并重复 ${duplicates} 条`, absoluteTime(current.news.ts)].filter(Boolean).join(" · "));
-      const timed = (current.visibleNews || []).filter((item) => item.time > 0 && item.received >= item.time);
+      const duplicates = (current.notices.duplicates || 0) + (current.noticesDuplicates || 0);
+      const shown = Math.min(current.visibleNotices.length, 4);
+      reports.push([`显示 ${shown} 条`, `合并重复 ${duplicates} 条`, absoluteTime(current.notices.ts)].filter(Boolean).join(" · "));
+      const timed = (current.visibleNotices || []).filter((item) => item.time > 0 && item.received >= item.time);
       if (timed.length) {
         const latest = timed[0];
         const delay = latest.received - latest.time;
         reports.push(`${latest.srcName}最近一条可计时记录 · ${absoluteTime(latest.received)} 首次抓取 · 延迟 ${delay < 60 ? `${delay} 秒` : `${Math.round(delay / 60)} 分钟`}`);
       }
-      if ((current.visibleNews || []).some((item) => !item.time)) reports.push("仅有发布日期的记录无法计算延迟");
+      if ((current.visibleNotices || []).some((item) => !item.time)) reports.push("仅有发布日期的记录无法计算延迟");
     }
-    if (current.newsError) reports.push("公告请求失败");
+    if (current.noticesError) reports.push("公告请求失败");
     if (current.calendarError) reports.push("日历请求失败");
     if (current.calendar) {
       const unavailable = Object.entries(current.calendar.sources || {}).filter(([, source]) => !source.ok).map(([name]) => name);
@@ -172,25 +172,25 @@
     return response.json();
   }
 
-  async function loadNews(selection) {
+  async function loadNotices(selection) {
     request?.abort();
     request = new AbortController();
     const { signal } = request;
-    const params = new URLSearchParams({ s: selection.symbol, context: "notices", tr: "0", limit: "60" });
+    const params = new URLSearchParams({ s: selection.symbol });
     if (selection.etf) params.set("etf", "1");
-    selection.loadingNews = true;
-    selection.newsError = false;
-    renderNews();
+    selection.loadingNotices = true;
+    selection.noticesError = false;
+    renderNotices();
     try {
-      const data = await getJSON(`/api/news?${params}`, signal);
+      const data = await getJSON(`/api/notices?${params}`, signal);
       if (data.symbol !== selection.symbol || !Array.isArray(data.items)) throw new Error("Invalid context response");
-      if (!signal.aborted && selection === current) selection.news = data;
+      if (!signal.aborted && selection === current) selection.notices = data;
     } catch {
-      if (!signal.aborted && selection === current) selection.newsError = true;
+      if (!signal.aborted && selection === current) selection.noticesError = true;
     }
     if (signal.aborted || selection !== current) return;
-    selection.loadingNews = false;
-    renderNews();
+    selection.loadingNotices = false;
+    renderNotices();
     renderDiagnostics();
   }
 
@@ -238,7 +238,8 @@
     root.hidden = false;
     renderCalendar();
     renderDiagnostics();
-    loadNews(current);
+    if (root.open) loadNotices(current);
+    else { request?.abort(); notices.replaceChildren(); }
     loadCalendar(current);
   }
 
@@ -247,9 +248,13 @@
     if (!fund && event.detail.symbol === board.selected) syncSelection(event.detail.symbol);
   });
   window.addEventListener("board:fund-context", (event) => { fund = event.detail; syncSelection(); });
+  root.addEventListener("toggle", () => {
+    if (root.open && current) loadNotices(current);
+    else request?.abort();
+  });
   setInterval(() => {
     if (!current || document.hidden || root.getClientRects().length === 0) return;
-    loadNews(current);
+    if (root.open) loadNotices(current);
     loadCalendar(current);
   }, 120000);
   syncSelection();

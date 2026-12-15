@@ -230,6 +230,11 @@
       if (!low && Number.isFinite(dailyCtx?.prevDayLow) && dailyCtx.prevDayLow > 0) {
         low = { label: "昨低", price: dailyCtx.prevDayLow };
       }
+      if (period === "m5") {
+        costSeries = validBars.length >= 6 ? computeRollingSma(validBars, 6) : [];
+        costLabel = "近6根均线";
+        costValue = costSeries.at(-1)?.value ?? null;
+      }
     } else if (SWING_PERIODS.has(period)) {
       tier = "swing";
       costLabel = "近1周成本";
@@ -248,10 +253,7 @@
       low = { label: "近5日低点", price: Math.min(...winBars.map(barLow)) };
 
       const targetN = SWING_WINDOWS[period] || 20;
-      const effN = validBars.length < targetN
-        ? Math.min(targetN, Math.max(5, Math.floor(validBars.length / 2)))
-        : targetN;
-      costSeries = computeRollingSma(validBars, effN, false);
+      costSeries = validBars.length >= targetN ? computeRollingSma(validBars, targetN) : [];
       costValue = costSeries.length ? costSeries[costSeries.length - 1].value : null;
       costColor = slopeColor(costSeries);
     } else {
@@ -262,11 +264,11 @@
         : period === "month"
           ? ["近1年高点", "年度成本", "近1年低点"]
           : ["近20日高点", "近1月成本", "近20日低点"];
-      const recent = validBars.slice(-Math.min(W, validBars.length));
-      high = { label: labels[0], price: Math.max(...recent.map(barHigh)) };
-      low = { label: labels[2], price: Math.min(...recent.map(barLow)) };
+      const recent = validBars.slice(-W);
+      if (recent.length === W) high = { label: labels[0], price: Math.max(...recent.map(barHigh)) };
+      if (recent.length === W) low = { label: labels[2], price: Math.min(...recent.map(barLow)) };
       costLabel = labels[1];
-      costSeries = computeRollingSma(validBars, W, false);
+      costSeries = validBars.length >= W ? computeRollingSma(validBars, W) : [];
       costValue = costSeries.length ? costSeries[costSeries.length - 1].value : null;
       costColor = slopeColor(costSeries);
     }
@@ -316,7 +318,52 @@
     });
   }
 
+  // One plain-language reading for the latest bar, independent of the crosshair.
+  function explain(period, bars, precision = 2) {
+    const last = bars.at(-1);
+    const price = barClose(last);
+    if (!price) return "";
+    const compare = (label, base) => {
+      const diff = (price / base - 1) * 100;
+      const value = fmtPrice(base, precision);
+      if (Math.abs(diff) < 0.005) return '与' + label + ' ' + value + ' 基本持平';
+      return '比' + label + ' ' + value + (diff > 0 ? ' 高 ' : ' 低 ') + Math.abs(diff).toFixed(2) + '%';
+    };
+    if (period === "min") {
+      const day = barDay(last);
+      const session = bars.filter(b => barDay(b) === day && barClose(b));
+      const high = Math.max(...session.map(barHigh));
+      const low = Math.min(...session.map(barLow));
+      const range = '当日区间 ' + fmtPrice(low, precision) + ' – ' + fmtPrice(high, precision);
+      return Number.isFinite(last.avg) && last.avg > 0 ? compare('当日均价', last.avg) + ' · ' + range : range;
+    }
+    if (period === "m1") {
+      const prev = bars.at(-6);
+      if (!prev || !barClose(prev) || last.time - prev.time !== 300 || barDay(last) !== barDay(prev)) {
+        return '连续分钟数据不足，暂不比较';
+      }
+      const recent = bars.slice(-6);
+      if (recent.some((b, i) => !barClose(b) || b.time !== prev.time + i * 60)) return '分钟数据有缺口，暂不比较';
+      const volumes = recent.slice(0, 5).map(b => b.volume);
+      const avg = volumes.every(v => Number.isFinite(v) && v >= 0) ? mean(volumes) : 0;
+      const volume = avg > 0 && Number.isFinite(last.volume) && last.volume >= 0
+        ? ' · 本分钟量为前5分钟均量的 ' + (last.volume / avg).toFixed(2) + ' 倍' : '';
+      return compare('5分钟前的价格', barClose(prev)) + volume;
+    }
+    const [n, label] = ({
+      m5: [6, '近6根均线'], day: [20, '20日均线'], week: [20, '20周均线'], month: [12, '12个月均线']
+    })[period] || [SWING_WINDOWS[period], SWING_WINDOWS[period] + '根均线'];
+    if (!n) return '';
+    const closes = bars.slice(-n - 1).map(barClose);
+    if (closes.length < n || closes.slice(-n).includes(null)) return label + '数据不足';
+    const avg = mean(closes.slice(-n));
+    const move = closes.length > n && closes[0] ? price - closes[0] : null;
+    const direction = move === null ? '' : ' · 均线较上一根' + (move > 0 ? '上移' : move < 0 ? '下移' : '持平');
+    return compare(label, avg) + direction;
+  }
+
   const computeApi = {
+    explain,
     isEtfSymbol,
     pricePrecision,
     barDay,
@@ -335,7 +382,7 @@
   const btn = document.querySelector("#btnGuide");
   const badgeEl = document.querySelector("#trendBadge");
   const dailyHydrating = new Map();
-  let lastGuide = null;
+  const reading = document.querySelector("#chartReading");
   let lastDailyCtx = null;
   let lastPrec = 2;
 
@@ -357,7 +404,7 @@
         chart.removeIndicator(PRICE_PANE, COST_INDICATOR);
       }
     } catch {}
-    lastGuide = null;
+    if (reading) { reading.hidden = true; reading.textContent = ""; }
   }
 
   function updateButton() {
@@ -424,12 +471,15 @@
       }
 
       const guide = computeGuide(p, activeBars, dailyCtx, quote, etf);
-      lastGuide = guide;
       if (!guide) {
         clearChartGuide();
         return;
       }
 
+      if (reading) {
+        reading.textContent = c.levels ? explain(p, activeBars, lastPrec) : "";
+        reading.hidden = !reading.textContent;
+      }
       if (c.levels) {
         if (guide.costSeries?.length) {
           setChartLine(chart, COST_INDICATOR, guide.costSeries, guide.costColor, 1.5);
@@ -501,30 +551,10 @@
     return [
       { label: "启用辅助标注", checked: c.enabled, action: () => { c.enabled = !c.enabled; applyToggle(true); } },
       "-",
-      { label: "3 条中文价位线（压力/成本/防守）", checked: c.levels, disabled: !c.enabled, action: () => { c.levels = !c.levels; applyToggle(false); } },
+      { label: "高低点、均线与读图提示", checked: c.levels, disabled: !c.enabled, action: () => { c.levels = !c.levels; applyToggle(false); } },
       { label: "日线关键位透传到日内", checked: c.passthrough, disabled: !c.enabled || !c.levels, action: () => { c.passthrough = !c.passthrough; applyToggle(false); } },
       { label: "顶部日线趋势徽章", checked: c.badge, disabled: !c.enabled, action: () => { c.badge = !c.badge; applyToggle(false); } },
     ];
-  }
-
-  function legendHtml() {
-    const c = cfg();
-    if (!c.enabled || !c.levels || !lastGuide) return "";
-    const parts = [];
-    if (lastGuide.high) {
-      parts.push(`<span class="guide-hi">压力 ${fmtPrice(lastGuide.high.price, lastPrec)}</span>`);
-    }
-    if (Number.isFinite(lastGuide.costValue) && lastGuide.costValue > 0) {
-      const diff = Number.isFinite(lastGuide.costDiffPct)
-        ? ` (${lastGuide.costDiffPct >= 0 ? "+" : ""}${lastGuide.costDiffPct.toFixed(1)}%)`
-        : "";
-      const hot = lastGuide.hotTag ? `<b class="guide-hot">${lastGuide.hotTag}</b>` : "";
-      parts.push(`<span class="guide-cost">${lastGuide.costLabel} ${fmtPrice(lastGuide.costValue, lastPrec)}${diff}${hot}</span>`);
-    }
-    if (lastGuide.low) {
-      parts.push(`<span class="guide-lo">防守 ${fmtPrice(lastGuide.low.price, lastPrec)}</span>`);
-    }
-    return parts.length ? `<span class="guide-legend">${parts.join(" · ")}</span>` : "";
   }
 
   btn.addEventListener("click", toggle);
@@ -544,7 +574,6 @@
     active: () => cfg().enabled,
     toggle,
     menuItems,
-    legendHtml,
     refresh: refreshGuide,
     getDailyContext: () => lastDailyCtx,
     compute: computeApi,

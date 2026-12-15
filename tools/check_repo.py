@@ -22,7 +22,7 @@ SERVER_STDLIB_MODULES = (
     "etf_peers.py",
     "http_pool.py",
     "industry_strength.py",
-    "news.py",
+    "notices.py",
     "portfolio_api.py",
     "portfolio_review.py",
     "portfolio_exposure.py",

@@ -125,6 +125,8 @@ main { flex: 1; display: grid; grid-template-columns: min(var(--leftW, 27rem), 4
 #chart.drawing canvas { cursor: crosshair; }
 #drawTools button[aria-pressed="true"] { background: var(--head); color: #000; }
 #legend { padding: 2px 6px; font-size: 0.92rem; height: 1.6rem; border-top: 1px solid var(--line); white-space: nowrap; overflow: hidden; }
+#chartReading { padding: 4px 7px; color: var(--white); background: var(--panel); font-size: .94rem; font-variant-numeric: tabular-nums; }
+#chartReading::before { content: "最新"; margin-right: .65em; color: var(--accent); font-weight: 600; }
 #legend b { font-weight: normal; }
 
 footer { display: flex; flex-wrap: wrap; gap: 2px 8px; justify-content: space-between; padding: 2px 8px;
@@ -480,11 +482,6 @@ body[data-theme="graphite"] .trend-badge { background: var(--input); }
 #btnGuide { padding: 1px 8px; white-space: nowrap; }
 #btnGuide[aria-pressed="true"] { background: var(--head); color: #000; }
 body[data-theme="graphite"] #btnGuide[aria-pressed="true"] { color: #fff; }
-.guide-legend { margin-left: 8px; }
-.guide-hi { color: #ff7875; }
-.guide-cost { color: #ffd400; }
-.guide-lo { color: #4fa3ff; }
-.guide-hot { margin-left: 4px; padding: 0 3px; background: rgba(255, 176, 0, .18); color: var(--accent); }
 
 /* 低饱和主题共用布局和交互色，行情方向仍由用户的红涨/绿涨设置决定。 */
 body[data-theme="slate"] {
@@ -517,13 +514,13 @@ body:is([data-theme="slate"], [data-theme="linen"]) {
   & .tk, & #mgTable td, & #impTable td { border-color: var(--line); }
   & .tk { padding-block: .28rem; }
   & .tk.fut .n { color: var(--text); }
-  & .ph, & #news .nw-head, & #ecocal .ec-head {
+  & .ph, & #ecocal .ec-head {
     background: var(--input); color: var(--white); border-bottom: 1px solid var(--line);
   }
-  & #cName, & .big, & #news .nw-head button, & #ecocal .ec-head button { color: var(--white); }
+  & #cName, & .big, & #ecocal .ec-head button { color: var(--white); }
   & :is(#cPrice, #cPct).up { color: var(--up); }
   & :is(#cPrice, #cPct).down { color: var(--down); }
-  & #cAdd, & #etfPeersOpen, & .seg button.on, & #news .nw-head button.on, & #ecocal .ec-head button.on,
+  & #cAdd, & #etfPeersOpen, & .seg button.on, & #ecocal .ec-head button.on,
   & #drawTools button[aria-pressed="true"], & #btnGuide[aria-pressed="true"] {
     color: var(--accent); background: var(--sel); border-color: var(--border2);
   }
@@ -531,14 +528,12 @@ body:is([data-theme="slate"], [data-theme="linen"]) {
   & #suggest div:hover, & #ovlList div[data-s]:hover, & #toast, & #zoomtip, & button.primary, & #ecoBtn.on {
     background: var(--head); color: var(--head-text);
   }
-  & #news .nw-chip.on, & #ecocal .ec-chip.on { background: var(--text); color: var(--panel); }
+  & #ecocal .ec-chip.on { background: var(--text); color: var(--panel); }
   & #lookPop, & #ctxmenu, & dialog { border-color: var(--border2); border-radius: 8px; box-shadow: 0 8px 30px #0003; }
   & #lookPop { padding: .8rem 1rem; }
   & #lookPop .sw { border-radius: 3px; overflow: hidden; }
   & code, & ::-webkit-scrollbar-track { background: var(--input); }
 }
-body[data-theme="linen"] #news { --nw-yellow: #8b5c0c; --nw-red: #b33239; }
-body[data-theme="linen"] .guide-cost { color: #976008; }
 
 /* The full-width holdings workspace reserves the viewport for the ledger. */
 body.terminal-overview:not(.mini) #ticker { display: none; }

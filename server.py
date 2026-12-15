@@ -28,9 +28,9 @@ import http_pool
 import quote_provider
 
 # 版本戳：每次发版改这里。顶栏会显示，桌面启动器也用它判断后台跑的是不是旧版本
-VERSION = "0.8.54"
+VERSION = "0.8.55"
 CHANNEL = "next"
-BUILD = "2026-12-15 11:45"
+BUILD = "2026-12-15 13:13"
 
 PORT = int(os.environ.get("BOARD_PORT", "8765"))
 ROOT = os.path.dirname(os.path.abspath(__file__))
@@ -786,11 +786,6 @@ def search(q):
 
 
 # ---------------- 扩展模块（各自一个文件，互不冲突） ----------------
-# news.py 由"资讯"子任务负责：需提供 handle(qs: dict) -> 可 JSON 序列化的对象
-try:
-    import news  # noqa: E402
-except ImportError:
-    news = None
 # ecocal.py 投资日历：提供 handle(qs)（不叫 calendar.py，免得和标准库 calendar 重名）
 try:
     import ecocal  # noqa: E402
@@ -1030,10 +1025,9 @@ class Handler(SimpleHTTPRequestHandler):
                 code = codes[0]
                 return self.send_json(cached(("fund-nav", code), 300,
                                              lambda: portfolio_market.fund_nav_history(code, http_get=http_get)))
-            if u.path == "/api/news":
-                if news is None:
-                    return self.send_json({"error": "news.py 尚未就绪"}, 501)
-                return self.send_json(news.handle(qs))
+            if u.path == "/api/notices":
+                import notices
+                return self.send_json(notices.handle(qs))
             if u.path == "/api/calendar":
                 if ecocal is None:
                     return self.send_json({"error": "ecocal.py 尚未就绪"}, 501)
@@ -1096,11 +1090,6 @@ def _startup_warmup():
     if ecocal is not None:
         try:
             POOL.submit(ecocal.handle, {})
-        except Exception:  # noqa: BLE001
-            pass
-    if news is not None:
-        try:
-            POOL.submit(news.handle, {})
         except Exception:  # noqa: BLE001
             pass
     db_path = os.path.join(os.environ.get("APPDATA") or os.path.expanduser("~/.config"),

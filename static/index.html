@@ -5,11 +5,10 @@
 <title>交易看板</title>
 <link rel="icon" href="img/logo.svg" type="image/svg+xml">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<link rel="stylesheet" href="style.css?v=0.8.52">
-<link rel="stylesheet" href="news.css?v=0.8.42">
+<link rel="stylesheet" href="style.css?v=0.8.55">
 <link rel="stylesheet" href="ecocal.css?v=0.8.18">
 <link rel="stylesheet" href="terminal-portfolio.css?v=0.8.53">
-<link rel="stylesheet" href="asset-context.css?v=0.8.44">
+<link rel="stylesheet" href="asset-context.css?v=0.8.55">
 <link rel="stylesheet" href="holdings-views.css?v=0.8.52">
 </head>
 <body>
@@ -139,7 +138,7 @@
         <button data-draw="horizontal" aria-pressed="false" title="点击价格绘制水平线" disabled>水平线</button>
         <button id="drawUndo" title="撤销当前图表的最后一条线" disabled>撤销划线</button>
       </div>
-      <div class="guide-ctl" id="guideCtl"><button id="btnGuide" type="button" aria-pressed="false" title="显示 3 条中文价位线与日线趋势（右键自定义子项）">辅助</button></div>
+      <div class="guide-ctl" id="guideCtl"><button id="btnGuide" type="button" aria-pressed="false" title="按图表周期显示均线、关键价位和读图提示（右键设置）">辅助</button></div>
     </div>
     <section id="intradayContext" aria-label="盘中相对走势" hidden>
       <div id="industryBlock" hidden><strong id="industryName"></strong> <span id="industryStats"></span>
@@ -149,6 +148,7 @@
     <div id="chartFrame">
       <div id="chart"></div>
     </div>
+    <div id="chartReading" hidden title="按图中最新一根计算，未收盘时数值会变化。均线为最近指定根数收盘价的算术平均。"></div>
     <div id="legend" class="muted"></div>
   </section>
 
@@ -228,7 +228,6 @@
       <div id="terminalDetailBody"></div>
     </section>
     <details id="assetContext" hidden></details>
-    <section id="news"></section>
   </aside>
 </main>
 
@@ -358,17 +357,16 @@
 <script defer src="klinecharts-9.8.12.js"></script>
 <script defer src="main-chart.js?v=0.8.21"></script>
 <script defer src="chart-drawings.js?v=klinechart" onerror="void 0"></script>
-<script defer src="app.js?v=0.8.52"></script>
+<script defer src="app.js?v=0.8.55"></script>
 <script defer src="group-brief.js" onerror="void 0"></script>
 <script defer src="etf-peers.js?v=0.8.19" onerror="void 0"></script>
 <script defer src="intraday-context.js?v=0.8.50" onerror="void 0"></script>
-<script defer src="chart-guide.js?v=0.8.20" onerror="void 0"></script>
-<script defer src="news.js?v=0.8.50" onerror="void 0"></script>
+<script defer src="chart-guide.js?v=0.8.55" onerror="void 0"></script>
 <script defer src="ecocal.js?v=0.8.18" onerror="void 0"></script>
 <dialog id="contextDialog" aria-label="标的详情">
   <form method="dialog"><button type="submit">关闭</button></form>
 </dialog>
-<script defer src="asset-context.js?v=0.8.42" onerror="void 0"></script>
+<script defer src="asset-context.js?v=0.8.55" onerror="void 0"></script>
 <script defer src="fund-nav-chart.js?v=0.8.44" onerror="void 0"></script>
 <script defer src="terminal-portfolio.js?v=0.8.53" onerror="void 0"></script>
 </body>

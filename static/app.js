@@ -1286,16 +1286,15 @@ function showLegend(param) {
   const tag = `<b style="color:var(--head)">${PNAME[state.period]}</b> <span class="muted">· ${d.source || ""}</span>`;
   const tstr = typeof full.time === "number" ? new Date(full.time * 1000).toISOString().slice(5, 16).replace("T", " ") : full.time;
   const guideOn = Boolean(window.chartGuide?.active?.());
-  const guideHtml = guideOn ? (window.chartGuide.legendHtml?.() || "") : "";
   if (d.type === "line") {
     $("#legend").innerHTML = `${tag}  ${tstr}  价 <b style="color:var(--white)">${fmt(full.value)}</b>` +
-      (full.avg ? `  均 <b style="color:${maLines()[0][1]}">${fmt(full.avg)}</b>` : "") + `  量 ${fmt(full.volume, 0)}` + guideHtml;
+      (full.avg ? `  均 <b style="color:${maLines()[0][1]}">${fmt(full.avg)}</b>` : "") + `  量 ${fmt(full.volume, 0)}`;
     return;
   }
   const k = full.close >= full.open ? "up" : "down";
   const maHtml = guideOn || state.showMA === false ? "" : maLines().map(([n, color]) => `<b style="color:${color}">MA${n}</b>`).join(" ");
   $("#legend").innerHTML = `${tag}  ${tstr}  开 <b class="${k}">${fmt(full.open)}</b> 高 <b class="${k}">${fmt(full.high)}</b> 低 <b class="${k}">${fmt(full.low)}</b> 收 <b class="${k}">${fmt(full.close)}</b>  量 ${fmt(full.volume, 0)}  ` +
-    (guideHtml || maHtml);
+    maHtml;
 }
 chart?.subscribeAction("onCrosshairChange", (p) => { showLegend(p); ovLegend(p); });
 $("#chart").addEventListener("mouseleave", () => { showLegend(null); ovLegend(null); });
@@ -1546,7 +1545,7 @@ function select(s, fromEvent = false, opts = {}) {
   state.selected = s; save();
   renderWatch(); renderDetail(); renderOvChips(); loadChart(true);
   if (!opts.skipRefresh) refresh({ selectedOnly: true });
-  // 供资讯面板 / Agent 等模块订阅：当前选中的标的变化
+  // 供其他模块订阅：当前选中的标的变化
   const q = quotes[s] || {};
   window.dispatchEvent(new CustomEvent("board:select", { detail: { symbol: s, name: q.name || displayCode(s), code: displayCode(s) } }));
 }
@@ -1966,12 +1965,6 @@ function symbolItems(s) {
       { label: "复制行情摘要", action: () => copyText(`${q.name || ""} ${displayCode(s)} 最新 ${fmt(q.price)} ${pctStr(q.pct)} 开 ${fmt(q.open)} 高 ${fmt(q.high)} 低 ${fmt(q.low)} 昨收 ${fmt(q.prevClose)} ${q.time || ""}` +
         (q.ext ? ` ${q.ext.label} ${fmt(q.ext.price)} ${pctStr(q.ext.pct)}` : "")) },
     ] },
-    { label: "查看标的报道", action: () => { select(s); const t = document.querySelector('#news [data-tab="stock"], #news .tab-stock, #news button[data-mode="stock"]');
-      if (t) {
-        const context = $("#contextOpen");
-        if (context?.getClientRects().length) context.click();
-        t.click();
-      } else toast("已切换标的，可在资讯面板查看报道"); } },
   ];
   return items;
 }
@@ -2089,14 +2082,6 @@ $("#ticker").addEventListener("contextmenu", (e) => {
 document.addEventListener("contextmenu", (e) => {
   if (e.defaultPrevented) return;
   if (e.target.closest("input, textarea")) return;
-  if (e.target.closest("#news")) {   // 资讯面板：选中文字时允许复制
-    const sel = String(getSelection()); e.preventDefault();
-    showMenu(e.clientX, e.clientY, [
-      { label: "复制选中文字", disabled: !sel, action: () => copyText(sel) },
-      { label: "刷新报价", action: refresh },
-    ]);
-    return;
-  }
   e.preventDefault();
   showMenu(e.clientX, e.clientY, [
     { label: "刷新报价", key: "F5", action: refresh },
