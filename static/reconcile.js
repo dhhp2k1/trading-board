@@ -56,7 +56,9 @@
         <datalist id="rc-accounts"></datalist>
         <label>默认渠道<select id="rc-channel"><option value="">自动匹配</option><option>场内</option><option>场外</option></select></label>
       </div>
-      <p>表内账户和渠道优先。新增六位代码请指定渠道。未列出的持仓保留，份额填 0 表示清仓。</p>`,
+      <p>表内账户和渠道优先。新增六位代码请指定渠道。未列出的持仓保留，份额填 0 表示清仓。</p>
+      <button id="rc-fill" class="btn-outline">载入当前持仓模板</button>
+      <button id="rc-header" class="btn-outline">插入新增持仓表头</button>`,
       `${lastBatch ? '<button id="rc-undo" class="btn-outline">撤销上次对账</button>' : ''}
        <button id="rc-preview" class="btn-ink">核对差异</button>`);
     for (const account of new Set(state.holdings.map(h => h.account).filter(Boolean))) {
@@ -65,6 +67,18 @@
     get('text').value = draft.text;
     get('account').value = draft.account;
     get('channel').value = draft.channel;
+    function fill(current) {
+      const text = get('text');
+      if (text.value.trim() && !confirm('替换当前输入内容？已保存的账本不会改变。')) return;
+      const cells = row => row.map(v => /["\t\n\r]/.test(String(v)) ? '"' + String(v).replaceAll('"','""') + '"' : v).join('\t');
+      const rows = current ? state.holdings.filter(h=>h.shares>0).map(h=>
+        cells([h.account || '', h.channel, h.code, h.name, h.shares, h.totalCost])) : [];
+      text.value = [cells(['账户','渠道','代码','名称','份额',current?'总成本':'成本价']),...rows].join('\n')+'\n';
+      text.focus();
+      get('status').textContent = current ? '已载入 '+rows.length+' 项，可直接修改份额和总成本后核对。' : '每行一项，列之间用制表符分隔。';
+    }
+    get('fill').onclick = () => fill(true);
+    get('header').onclick = () => fill(false);
     if (lastBatch) get('undo').onclick = undo;
     get('preview').onclick = () => {
       draft = { text: get('text').value, account: get('account').value.trim(), channel: get('channel').value };
@@ -88,6 +102,8 @@
     const { changes, date, unchanged, revision, token } = preview;
     const count = changes.length;
     const clearing = changes.filter(row => Number(row.after.shares) === 0).length;
+    const added = changes.filter(row=>!row.before).length;
+    const delta = changes.reduce((net,row)=>net+Number(row.after.totalCost)-Number(row.before?.totalCost||0),0);
     const rows = changes.map(row => `
       <tr>
         <td>${!row.before ? '新增' : Number(row.after.shares) === 0 ? '清仓' : '调整'}</td>
@@ -97,6 +113,7 @@
       </tr>`).join('');
     layout(count ? `核对 ${count} 项变化` : '持仓一致，无需校准', `
       <p>${escapeHtml(date)} · ${escapeHtml(unchanged)} 项无变化。未列出项保留。仅校准持仓，不补录买卖。</p>
+      ${count ? `<p>新增 ${added} · 调整 ${count-added-clearing} · 清仓 ${clearing} · 涉及 ${new Set(changes.map(r=>r.account||'')).size} 个账户 · 持仓总成本变化 ${fmtMoney(delta,true)}</p>` : ''}
       ${count ? `<div class="rc-grid" tabindex="0"><table aria-label="对账前后差异">
         <thead><tr><th>变更</th><th>持仓</th><th>账户</th><th>份额</th><th>成本价</th><th>总成本</th></tr></thead>
         <tbody>${rows}</tbody></table></div>` : ''}

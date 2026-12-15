@@ -6,7 +6,7 @@ from portfolio_ledger import Ledger
 
 
 def read(path, *, get_quotes, http_get, yahoo_chart):
-    if path in ("/api/portfolio/review", "/api/portfolio/exposure") or path.startswith("/api/portfolio/review/"):
+    if path in ("/api/portfolio/review", "/api/portfolio/exposure") or path.startswith(("/api/portfolio/review/", "/api/portfolio/exposure/")):
         from portfolio_ledger import BEIJING
         from portfolio_review import compare
         from portfolio_exposure import reports
@@ -15,8 +15,11 @@ def read(path, *, get_quotes, http_get, yahoo_chart):
         data = ledger._capture()
         if data["preferences"].get("privacy"):
             return {"privacy": True}
-        if path == "/api/portfolio/exposure":
-            return reports(ledger._snapshot(data, now=now, cutoff=now.date()), http_get, now.date())
+        if path.startswith("/api/portfolio/exposure"):
+            extra = path.split("/")[4:]
+            if len(extra) > 15 or any(len(c) != 6 or not c.isascii() or not c.isdigit() for c in extra):
+                raise ValueError("一次最多补充 15 个六位基金代码")
+            return reports(ledger._snapshot(data, now=now, cutoff=now.date()), http_get, now.date(), extra)
         dates = path.split("/")[4:]
         if len(dates) not in (0, 2):
             raise ValueError("需要起止日期")

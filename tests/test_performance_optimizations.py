@@ -66,10 +66,12 @@ class PerformanceOptimizationTests(unittest.TestCase):
     def test_circuit_breaker_lifecycle(self):
         cb = http_pool.CircuitBreaker()
         self.assertFalse(cb.is_open("eastmoney"))
-        cb.record_failure("eastmoney", cooldown=0.05)
-        self.assertTrue(cb.is_open("eastmoney"))
-        time.sleep(0.06)
-        self.assertFalse(cb.is_open("eastmoney"))
+        with mock.patch.object(http_pool.time, "monotonic", return_value=100.0) as clock:
+            cb.record_failure("eastmoney", cooldown=0.05)
+            clock.return_value = 100.049
+            self.assertTrue(cb.is_open("eastmoney"))
+            clock.return_value = 100.05
+            self.assertFalse(cb.is_open("eastmoney"))
         cb.record_failure("eastmoney", cooldown=10.0)
         cb.record_success("eastmoney")
         self.assertFalse(cb.is_open("eastmoney"))

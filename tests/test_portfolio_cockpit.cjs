@@ -745,6 +745,32 @@ test('018147 snapshot keeps partial reference coverage and contributions when th
   assert.doesNotMatch(unconfigured, /估算更新/);
 });
 
+test('account and channel subtotals exclude unpriced costs and separate nonmatching return windows', () => {
+  const run = cockpit();
+  run(`
+    state.demo = false;
+    state.valuationBasis = 'confirmed';
+    state.holdings = ['a','b','c'].map((id,i)=>({id, shares:100, totalCost:100,
+      account:i===1?'甲':'乙',channel:i===0?'场内':'场外',assetClass:'股票'}));
+    const point={price:2,marketValue:200,periodComparable:true,periodPnl:5,periodStartValue:195,
+      date:'2026-12-15',periodStartDate:'2026-12-14',periodEndDate:'2026-12-15'};
+    state.valuations={a:{confirmed:point},b:{confirmed:{...point,periodStartDate:'2026-12-11'}}};
+  `);
+  const summary = run('getPortfolioSummary()');
+  assert.equal(summary.totalValue,400);
+  assert.equal(summary.covered,2);
+  assert.equal(summary.totalPnl,200);
+  assert.equal(summary.periods.length,2);
+  assert.ok(Number.isNaN(summary.dailyPnl));
+  for (const key of ['account','channel']) {
+    const parts = run(`[...new Set(state.holdings.map(h=>h.${key}))].map(k=>
+      getPortfolioSummary(state.holdings.filter(h=>h.${key}===k)))`);
+    assert.equal(parts.reduce((n,x)=>n+x.totalValue,0),400);
+    assert.equal(parts.reduce((n,x)=>n+x.totalPnl,0),200);
+  }
+  assert.equal(run("state.valuations.b.confirmed.periodStartDate='2026-12-14';getPortfolioSummary().dailyPnl"),10);
+});
+
 test('建信 A/C holdings rows show split-anchored references without changing confirmed NAV amounts', () => {
   const run = cockpit();
   run(`

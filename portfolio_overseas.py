@@ -1,0 +1,91 @@
+"""Issuer holdings for explicit fund look-through and optional index proxies."""
+import csv
+import io
+import json
+import re
+import zipfile
+from datetime import date
+from xml.etree import ElementTree as ET
+
+import http_pool
+
+SECTORS = "https://raw.githubusercontent.com/datasets/s-and-p-500-companies/main/data/constituents.csv"
+US = set(("Alabama|Alaska|Arizona|Arkansas|California|Colorado|Connecticut|Delaware|Florida|Georgia|Hawaii|"
+          "Idaho|Illinois|Indiana|Iowa|Kansas|Kentucky|Louisiana|Maine|Maryland|Massachusetts|Michigan|Minnesota|"
+          "Mississippi|Missouri|Montana|Nebraska|Nevada|New Hampshire|New Jersey|New Mexico|New York|North Carolina|"
+          "North Dakota|Ohio|Oklahoma|Oregon|Pennsylvania|Rhode Island|South Carolina|South Dakota|Tennessee|Texas|"
+          "Utah|Vermont|Virginia|Washington|West Virginia|Wisconsin|Wyoming|D.C.").split("|"))
+COUNTRIES = {"Ireland": "爱尔兰", "United Kingdom": "英国", "Switzerland": "瑞士", "Bermuda": "百慕大",
+             "Canada": "加拿大", "Netherlands": "荷兰"}
+SECTOR_NAMES = dict(zip(
+    ("Information Technology", "Communication Services", "Consumer Discretionary", "Consumer Staples",
+     "Health Care", "Financials", "Industrials", "Materials", "Energy", "Utilities", "Real Estate"),
+    "信息技术 通信服务 可选消费 必选消费 医疗保健 金融 工业 材料 能源 公用事业 房地产".split()))
+
+
+def classifications(get):
+    result = {}
+    for row in csv.DictReader(io.StringIO(get(SECTORS, timeout=4).lstrip("\ufeff"))):
+        location = re.sub(r"\[\d+\]", "", row["Headquarters Location"]).split(", ")[-1]
+        result[row["Symbol"]] = {"industry": SECTOR_NAMES.get(row["GICS Sector"]),
+                                 "country": "美国" if location in US else COUNTRIES.get(location)}
+    return result
+
+QQQ = "https://dng-api.invesco.com/cache/v1/accounts/en_US/shareclasses/QQQ/holdings/fund?idType=ticker&interval=monthly&productType=ETF"
+SPY = "https://www.ssga.com/library-content/products/fund-data/etfs/us/holdings-daily-us-en-spy.xlsx"
+
+
+def chinese_names(tickers, get):
+    # Only public issuer tickers, never account holdings. Do not overwrite an issuer name with a blank.
+    url = "https://qt.gtimg.cn/q=" + ",".join("us" + t for t in tickers)
+    names = {}
+    for line in get(url, encoding="gbk", timeout=3).splitlines():
+        fields = line.split("~")
+        if len(fields) < 3:
+            continue
+        code = fields[2].partition(".")[0]
+        if code in tickers and re.search(r"[\u3400-\u9fff]", fields[1]):
+            names[code] = fields[1][:60]
+    return names
+
+
+def spy_sheet(raw):
+    with zipfile.ZipFile(io.BytesIO(raw)) as archive:
+        def read(name):
+            if archive.getinfo(name).file_size > 8000000:
+                raise ValueError("工作表过大")
+            return ET.fromstring(archive.read(name))
+
+        strings = ["".join(x.itertext()) for x in read("xl/sharedStrings.xml")]
+        rows = {}
+        for row in read("xl/worksheets/sheet1.xml").findall(".//{*}row"):
+            fields = {}
+            for cell in row:
+                value = cell.findtext("{*}v")
+                if value is not None:
+                    fields[cell.get("r")[0]] = strings[int(value)] if cell.get("t") == "s" else value
+            rows[row.get("r")] = fields
+    if rows["2"]["B"] != "SPY" or rows["5"]["E"] != "Weight" or rows["5"]["B"] != "Ticker":
+        raise ValueError("持仓格式变化")
+    day, month, year = rows["3"]["B"].split()[-1].split("-")
+    stamp = date(int(year), "Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split().index(month.title())+1, int(day))
+    return stamp, [(r["B"], r["A"], r["E"], r.get("H")) for i, r in rows.items()
+                   if int(i) > 5 and all(r.get(k) for k in "ABE") and r.get("H") == "USD"
+                   and re.fullmatch(r"[A-Z]{1,5}(?:[. /-][A-Z])?", r["B"]) and r["B"] != "USD"]
+
+
+def issuer(code, get, today):
+    if code == "QQQ":
+        report = json.loads(get(QQQ, timeout=6))
+        stamp = date.fromisoformat(report["effectiveBusinessDate"])
+        entries = [(r["ticker"], r["issuerName"], r["percentageOfTotalNetAssets"], r.get("currency"))
+                   for r in report["holdings"] if r.get("securityTypeCode") in ("COM", "ADR", "DRNY", "REIT")]
+    elif code == "SPY":
+        stamp, entries = spy_sheet(http_pool.get_bytes(SPY, headers={"User-Agent": "Mozilla/5.0"}, timeout=6))
+    else:
+        return None
+    rows = [{"code": ticker.strip(), "name": name, "pct": float(weight), "currency": currency}
+            for ticker, name, weight, currency in entries if ticker and 0 < float(weight) <= 100]
+    if stamp > today or not 85 < sum(row["pct"] for row in rows) <= 100.01:
+        return None
+    return {"date": stamp.isoformat(), "stocks": rows, "source": "Invesco" if code == "QQQ" else "State Street"}

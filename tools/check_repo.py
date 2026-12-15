@@ -26,6 +26,7 @@ SERVER_STDLIB_MODULES = (
     "portfolio_api.py",
     "portfolio_review.py",
     "portfolio_exposure.py",
+    "portfolio_overseas.py",
     "portfolio_ledger.py",
     "portfolio_market.py",
     "portfolio_qdii.py",

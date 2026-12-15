@@ -1,0 +1,60 @@
+const test=require('node:test');
+const assert=require('node:assert/strict');
+const {calculate,parseLinks,indexOfHolding}=require('../static/portfolio/exposure.js');
+const day='2026-09-30';
+const positions=[{id:'a',name:'纳指100',shares:20,value:1000},{id:'b',name:'另一账户',shares:10,value:500},
+  {id:'c',name:'另一个基金',shares:10,value:500}];
+const report=stocks=>({date:day,stocks});
+const input={funds:{a:'000001',b:'000001',c:'000003'},reports:{
+  '000001':report([{code:'NVDA',pct:20},{code:'GOOG',pct:15},{code:'GOOGL',pct:5}]),
+  '000003':report([{code:'NVDA',pct:10},{code:'GOOG',pct:7}]),
+  QQQ:report([{code:'NVDA',pct:10},{code:'GOOGL',pct:8}])}};
+test('cross-account weights, overlap and concentration never inflate partial disclosure',()=>{
+ const r=calculate(positions,input);
+ assert.equal(r.base,2000);assert.equal(r.actual,685);assert.equal(r.top,685);
+ assert.equal(r.unknown,1315);assert.equal(r.groups.length,2);
+ assert.equal(r.groups[0].name,'英伟达');assert.equal(r.groups[0].amount,350);
+ assert.equal(r.groups[0].parts.length,3);assert.equal(r.overlap.length,1);
+ assert.equal(r.overlap[0].count,2);assert.equal(r.overlap[0].ratio,0.17);
+});
+test('two ETF layers multiply disclosed NAV weights, cyclic, missing and invalid nodes stay unknown',()=>{
+ const links=parseLinks('000001 000010 80% 2026-09-30\n000010 QQQ 50 2026-09-30',day);
+ const r=calculate([positions[0]],input,{links});
+ assert.equal(r.groups[0].amount,40);assert.equal(r.actual,72);assert.equal(r.unknown,928);
+ for(const child of ['000001','000099']) {
+   links['000010'].stocks[0].code=child;
+   assert.equal(calculate([positions[0]],input,{links}).unknown,1000);
+ }
+ for(const bad of ['000001 QQQ 101 2026-09-30','000001 QQQ 80 2026-12-31','000001 QQQ 4 2026-02-29',
+    '000001 QQQ 60 2026-09-30\n000001 SPY 45 2026-09-30'])
+   assert.throws(()=>parseLinks(bad,day));
+});
+test('proxy replaces disclosure for the matched holding only, date and exposure trace stay intact',()=>{
+ const p={...positions[0],exposure:0.9};
+ const r=calculate([p],input,{proxy:true});
+ assert.equal(r.estimate,162);assert.equal(r.actual,0);
+ assert.match(r.groups[0].parts[0].path.join('/'),/QQQ 2026-09-30/);
+ assert.equal(indexOfHolding({name:'纳斯达克100等权'}),null);
+ assert.equal(indexOfHolding({name:'标普500ETF联接'}),'SPY');
+});
+test('a disclosed feeder retains its actual weight when only its target is proxied',()=>{
+ const reports={...input.reports,'040046':report([{code:'159632',pct:90.01,fund:true}]),
+   '159632':report([{code:'NVDA',pct:7.72}])};
+ const data={funds:{a:'040046'},reports};
+ const h={...positions[0],code:'040046',value:10000};
+ const d=calculate([h],data), p=calculate([h],data,{proxy:true});
+ assert.ok(Math.abs(d.highlights.NVDA-694.8772)<1e-6);
+ assert.ok(Math.abs(p.highlights.NVDA-900.1)<1e-6);
+ assert.equal(p.actual,0);
+ assert.ok(Math.abs(p.unknown+p.estimate-10000)<1e-6);
+});
+test('HK and US lines merge by issuer, never by currency; missing price excluded',()=>{
+ const data={funds:{a:'123456'},reports:{'123456':report([{code:'09988',pct:10},{code:'BABA',pct:20}])},direct:{d:'银行'}};
+ const p=[positions[0],{id:'d',code:'600000',name:'浦发银行',value:200,shares:20},{id:'e',shares:1}];
+ const run=group=>calculate(p,data,{group});
+ assert.equal(run('company').groups[0].amount,300);
+ assert.equal(run('country').groups[0].amount,500);
+ assert.equal(run('currency').groups.length,3);
+ assert.equal(run('industry').unknown,700);
+ assert.equal(run('industry').missing,1);
+});

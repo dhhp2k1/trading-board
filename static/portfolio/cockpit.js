@@ -369,7 +369,7 @@ function publishPortfolioSummary(summary) {
       valuationDate: quote?.date ?? null,
       fallback: quote?.fallback === true,
       groupKey: holdingGroupKey(h),
-      groupName: record?.underlying || h.underlying || h.underlyingId || h.name || h.code,
+      groupName: holdingGroupName(h),
       nav: otc ? confirmed?.price : undefined,
       navDate: otc ? confirmed?.date : undefined,
       navSource: otc ? confirmed?.source : undefined,
@@ -1212,7 +1212,7 @@ function holdingGroup(h, contributions) {
   if (holdingView() === 'contribution') {
     return contributions.get(h.id) || { key: 'unranked', name: '未纳入排名', order: Infinity };
   }
-  return { key: holdingGroupKey(h), name: state.valuations[h.id]?.underlying || h.underlying || h.name || h.code };
+  return { key: holdingGroupKey(h), name: holdingGroupName(h) };
 }
 
 function renderHoldingsTable(summary, liveRefresh = false) {
@@ -1363,8 +1363,17 @@ function updateHoldingRows(tbody, html, liveRefresh) {
   scroll.scrollLeft = scrollLeft;
 }
 
+function holdingGroupName(h) {
+  const key=holdingGroupKey(h);
+  if (key==='纳斯达克100' || key==='标普500') return key;
+  return state.valuations[h.id]?.underlying || h.underlying || h.name || h.code;
+}
+
 function holdingGroupKey(h) {
-  return state.valuations[h.id]?.underlying || h.underlyingId || h.underlying || h.id;
+  const r=state.valuations[h.id];
+  const index=typeof portfolioExposure!=='undefined' && portfolioExposure.indexOfHolding({...h,underlying:r?.underlying||h.underlying});
+  if (index) return index==='QQQ' ? '纳斯达克100' : '标普500';
+  return r?.underlying || r?.underlyingId || h.underlyingId || h.underlying || h.id;
 }
 
 function renderLeafRow(h, totalValue, isChild) {

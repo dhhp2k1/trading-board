@@ -27,4 +27,20 @@
 #review summary { cursor: pointer; padding: 8px; border-bottom: 1px solid var(--border); }
 #review summary b { float: right; }
 #review meter { width: 100%; }
+#review #px-search, #review #px-links { background: var(--bg-subtle); color: var(--text-main); border: 1px solid var(--border); border-radius: 6px; width: min(230px,100%); height: 34px; padding: 6px 9px; }
+#review #px-links { width: 100%; height: 84px; display: block; margin: 8px 0; }
+#review #px-error { color: var(--down); }
+#review .px-item[open] { background: var(--bg-subtle); border-radius: 8px; }
+#review .px-item td:nth-child(3) { white-space: normal; min-width: 90px; max-width: 320px; }
+#review .px-item .rv-scroll { max-height: 48vh; }
+#review .px-item thead { position: sticky; top: 0; background: var(--bg-card); }
+#review .px-item > summary { font-weight: 550; }
+#review .px-item summary b { font-variant-numeric: tabular-nums; }
+#review .px-item summary { overflow-wrap: anywhere; }
+#review .px-item[hidden] { display: none; }
+#review .px-featured { grid-template-columns: repeat(3,minmax(0,1fr)); }
+#review .px-featured button { background:var(--bg-subtle); text-align:left; padding:12px; white-space:normal; overflow-wrap:anywhere; }
+#review .px-featured strong { color:var(--accent); }
+#review .px-featured button:hover { background:var(--accent-soft); }
+@media(max-width: 520px) { #review nav { padding: 6px; gap: 2px; } #review nav button { font-size:12px; padding:6px 4px; } #review-body { max-height:calc(92vh - 100px); padding:10px; } }
 @media(max-width: 420px) { #review nav { gap: 2px; padding: 6px; } #review nav button { padding: 6px; } }
