@@ -6,6 +6,21 @@ from portfolio_ledger import Ledger
 
 
 def read(path, *, get_quotes, http_get, yahoo_chart):
+    if path in ("/api/portfolio/review", "/api/portfolio/exposure") or path.startswith("/api/portfolio/review/"):
+        from portfolio_ledger import BEIJING
+        from portfolio_review import compare
+        from portfolio_exposure import reports
+        now = datetime.now(BEIJING)
+        ledger = Ledger()
+        data = ledger._capture()
+        if data["preferences"].get("privacy"):
+            return {"privacy": True}
+        if path == "/api/portfolio/exposure":
+            return reports(ledger._snapshot(data, now=now, cutoff=now.date()), http_get, now.date())
+        dates = path.split("/")[4:]
+        if len(dates) not in (0, 2):
+            raise ValueError("需要起止日期")
+        return compare(ledger, data, now, *dates)
     if path in ("/api/portfolio", "/api/portfolio/"):
         return Ledger().snapshot()
     if path == "/api/portfolio/export":

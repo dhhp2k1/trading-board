@@ -1,0 +1,30 @@
+#review {
+  width: min(980px, 96vw); max-width: 96vw; max-height: 92vh; padding: 0;
+  background: var(--bg-card); color: var(--text-main); border: 1px solid var(--border);
+  border-radius: 12px; box-shadow: 0 18px 70px #0004; font-size: 13px;
+  font-variant-numeric: tabular-nums; overflow: hidden;
+}
+#review::backdrop { background: #11182780; }
+#review nav, #review .rv-tools { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+#review nav { padding: 12px; border-bottom: 1px solid var(--border); }
+#review button, #review select { font: inherit; border-radius: 6px; padding: 6px 10px; white-space: nowrap; }
+#review button:hover, #review select, #review .rv-tools button { background: var(--bg-subtle); color: var(--text-main); }
+#review button[aria-pressed=true] { background: var(--accent-soft); color: var(--accent); font-weight: 650; }
+#review #review-close { margin-left: auto; font-size: 20px; line-height: 1; }
+#review-body { overflow: auto; max-height: calc(92vh - 72px); padding: 16px; }
+#review-body > * + * { margin-top: 12px; }
+#review section { display: grid; grid-template-columns: repeat(auto-fit,minmax(145px,1fr)); gap: 8px; }
+#review section div { background: var(--bg-subtle); padding: 14px; border-radius: 7px; overflow-wrap: anywhere; }
+#review strong { display: block; font-size: clamp(15px,2vw,21px); margin-top: 5px; }
+#review p, #review small { display: block; color: var(--text-muted); font-size: 12px; line-height: 1.8; }
+#review .rv-scroll { overflow: auto; }
+#review table { width: 100%; white-space: nowrap; font-size: 13px; border-collapse: collapse; }
+#review td, #review th { text-align: right; padding: 10px 7px; border-bottom: 1px solid var(--border); }
+#review td:first-child, #review th:first-child { text-align: left; }
+#review th { font-weight: 500; color: var(--text-muted); }
+#review tr:hover { background: var(--bg-hover); }
+#review input { width: 16px; height: 16px; cursor: pointer; accent-color: var(--accent); }
+#review summary { cursor: pointer; padding: 8px; border-bottom: 1px solid var(--border); }
+#review summary b { float: right; }
+#review meter { width: 100%; }
+@media(max-width: 420px) { #review nav { gap: 2px; padding: 6px; } #review nav button { padding: 6px; } }

@@ -10,6 +10,7 @@
   <link rel="stylesheet" href="/me-replay.css?v=0.8.53">
   <link rel="stylesheet" href="/me-attribution.css?v=0.8.53">
   <link rel="stylesheet" href="/portfolio/me.css?v=0.8.53">
+  <link rel="stylesheet" href="/portfolio/review.css?v=0.8.54">
 </head>
 <body class="min-h-screen flex flex-col">
 
@@ -45,6 +46,7 @@
 
       <!-- Right: Contextual Drawer Triggers & Utility Icons -->
       <div class="flex items-center gap-2 shrink-0">
+        <button type="button" id="open-review" class="btn-outline rounded-lg px-2.5 py-1.5 text-xs">组合分析</button>
         <button type="button" id="btn-reconcile" onclick="window.openReconcile()" class="btn-ink rounded-lg px-2.5 py-1.5 text-xs">粘贴对账</button>
         <details id="portfolio-tools" class="portfolio-tools">
           <summary class="btn-outline rounded-lg px-2.5 py-1.5 text-xs">持仓管理</summary>
@@ -258,10 +260,15 @@
   <!-- ========================================================================
        APPLICATION LOGIC & REACTIVE STATE STORE
        ======================================================================== -->
-  <script src="/portfolio/api.js?v=0.8.53"></script>
+  <dialog id="review" aria-label="组合分析">
+    <nav><button data-tab="parallel">平行组合</button><button data-tab="trades">决策复盘</button><button data-tab="exposure">资产穿透</button><button id="review-close" aria-label="关闭">×</button></nav>
+    <div id="review-body"></div>
+  </dialog>
+  <script src="/portfolio/api.js?v=0.8.54"></script>
   <script src="/me-replay.js?v=0.8.53"></script>
   <script src="/me-attribution.js?v=0.8.53"></script>
-  <script src="/portfolio/cockpit.js?v=0.8.53"></script>
+  <script src="/portfolio/cockpit.js?v=0.8.54"></script>
+  <script src="/portfolio/review.js?v=0.8.54"></script>
   <script src="/portfolio/me.js?v=0.8.53"></script>
   <script src="/reconcile.js?v=0.8.53"></script>
 </body>

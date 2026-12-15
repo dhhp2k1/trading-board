@@ -1089,6 +1089,7 @@ function renderAll(keepForms = false, privacyChanged = false, liveRefresh = fals
   if ((!keepForms || privacyChanged) && state.activeDrawer === 'dca') renderDcaDrawer();
   if ((!keepForms || privacyChanged) && state.activeDrawer === 'ledger') renderLedgerDrawer();
   publishPortfolioSummary(summary);
+  window.reviewPanel?.sync();
   window.mePanel?.refresh();
 }
 

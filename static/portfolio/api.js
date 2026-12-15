@@ -4,7 +4,7 @@ const portfolioApi = {
   async call(path = '', payload) {
     const options = { cache: 'no-store' };
     // Do not leave a hung read blocking all subsequent quote ticks. Never abort writes.
-    if ((path === '/snapshot' || path.startsWith('/series')) && payload === undefined && typeof globalThis.AbortSignal?.timeout === 'function') {
+    if ((path === '/snapshot' || path.startsWith('/series') || path.startsWith('/review') || path === '/exposure') && payload === undefined && typeof globalThis.AbortSignal?.timeout === 'function') {
       options.signal = AbortSignal.timeout(12000);
     }
     if (payload !== undefined) {
