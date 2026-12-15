@@ -1,4 +1,5 @@
 """On-demand public equity disclosures. Never send account or balance data."""
+import base64
 import html
 import json
 import re
@@ -12,7 +13,7 @@ from time import monotonic
 from portfolio_market import LINKS, _listed_fund, _listed_symbol
 from portfolio_overseas import issuer, classifications, chinese_names
 
-_POOL = ThreadPoolExecutor(max_workers=5, thread_name_prefix="disclosure")
+_POOL = ThreadPoolExecutor(max_workers=8, thread_name_prefix="disclosure")
 _LOCK = Lock()
 _CACHE = {}
 
@@ -79,7 +80,17 @@ def summary_report(text, today):
     return None
 
 
+# Only portfolio disclosures are shared. Units, NAV, cost and valuation date stay with the original share class.
+SHARE_GROUPS = (
+    ("270042", "006479", "021778"), ("017091", "017093", "019118"), ("019524", "019525"),
+    ("040046", "014978"), ("050025", "006075", "018738"), ("016452", "016453"),
+    ("019172", "019173"), ("017641", "019305"), ("539002", "018147"), ("000218", "022502"),
+)
+PRIMARY = {c: members[0] for members in SHARE_GROUPS for c in members}
 FUND_NAMES = {
+    "华泰柏瑞纳斯达克100交易型开放式指数证券投资基金(QDII)": "513110",
+    "景顺长城纳斯达克科技市值加权交易型开放式指数证券投资基金(QDII)": "159509",
+    "ISHARESGLOBALHEALTHCAREETF": "IXJ",
     "华安纳斯达克100交易型开放式指数证券投资基金(QDII)": "159632",
     "广发纳斯达克100交易型开放式指数证券投资基金": "159941",
     "博时标普500ETF(QDII)": "513500",
@@ -116,14 +127,62 @@ def fund_report(text, today):
     return None
 
 
+def quarterly_funds(text, code, today):
+    title = re.search(r"<title[^>]*>([^<]+)</title>", text)
+    stamp = re.search(r'"datePublished":"(\d{4}-\d{2}-\d{2})"', text)
+    if not title or code not in title[1] or not stamp or date.fromisoformat(stamp[1]) > today:
+        return None
+    block = text.partition("前十名基金投资明细")[2].split("</table>", 1)[0]
+    if "占基金资产净值比例" not in block or "本期报告" not in block:
+        return None
+    rows = {}
+    for tr in re.findall(r"<tr\b[^>]*>(.*?)</tr>", block, re.S | re.I):
+        cells = [clean(c) for c in re.findall(r"<td\b[^>]*>(.*?)</td>", tr, re.S | re.I)]
+        # Previous and current quarters are displayed side by side. Never reuse previous weights.
+        if len(cells) != 8 or not cells[4].isdigit() or not re.fullmatch(r"\d+(?:\.\d+)?%", cells[6]):
+            continue
+        name = cells[5].upper().replace("（", "(").replace("）", ")")
+        target = FUND_NAMES.get(name)
+        if target and 0 < float(cells[6][:-1]) <= 100:
+            rows[target] = dict(code=target, name=name, pct=float(cells[6][:-1]), fund=True)
+    if rows and sum(r["pct"] for r in rows.values()) <= 100.01:
+        return dict(date=stamp[1], stocks=list(rows.values()), source="基谱季报基金投资明细")
+
+
+def bond_report(text, today):
+    block = text.partition("债券名称</th>")[2][:22000]
+    table, _, tail = block.partition("持仓截止日期")
+    stamp = re.search(r"\d{4}-\d{2}-\d{2}", tail[:80])
+    if not stamp or date.fromisoformat(stamp[0]) > today:
+        return None
+    rows = {}
+    for tr in re.findall(r"<tr\b[^>]*>(.*?)</tr>", table, re.S | re.I):
+        cells = [clean(c) for c in re.findall(r"<td\b[^>]*>(.*?)</td>", tr, re.S | re.I)]
+        ticker = re.search(r'newcode="ZQ_([A-Za-z0-9.]+)"', tr)
+        if ticker and len(cells) >= 2 and re.fullmatch(r"\d+(?:\.\d+)?%", cells[1]):
+            rows[ticker[1]] = dict(code=ticker[1], name=cells[0], pct=float(cells[1][:-1]))
+    if rows:
+        return dict(date=stamp[0], bonds=list(rows.values()), source="天天基金前五大债券")
+
+
 def fetch(code, get, today):
+    if code.startswith("bond:"):
+        return bond_report(get("https://fund.eastmoney.com/" + code[5:] + ".html", timeout=4), today)
     if code.startswith("names:"):
         return chinese_names(code[6:].split(","), get)
     if code.startswith("fund:"):
-        return fund_report(get("https://qdiilens.com/fund/" + code[5:], timeout=5), today)
+        code = code[5:]
+        try:
+            result = fund_report(get("https://qdiilens.com/fund/" + code, timeout=4), today)
+            if result:
+                return result
+        except (ValueError, TypeError, OSError):
+            pass
+        token = base64.b64encode(code.encode("ascii")).decode("ascii")
+        return quarterly_funds(get("https://www.jjpro.cn/fund_quarter_reports_detail/" + token, timeout=4), code, today)
     if code == "metadata":
         return classifications(get)
-    if code in ("QQQ", "SPY"):
+    if code in ("QQQ", "SPY", "XBI", "IXJ"):
         return issuer(code, get, today)
     url = ("https://fundf10.eastmoney.com/FundArchivesDatas.aspx?type=jjcc"
            f"&code={code}&topline=10000&year=&month=")
@@ -148,19 +207,51 @@ def reports(snapshot, get, today, extra=()):
         code = symbol[2:] if h["channel"] == "场内" else h["code"]
         if re.fullmatch("[0-9]{6}", code):
             funds[h["id"]] = code
-            if h.get("qdii") or code in ("050025", "006075", "018738", "040046", "014978", "270042") or re.search(
+            if h.get("qdii") or PRIMARY.get(code, code) in ("050025", "040046", "270042", "017091", "019524", "000369") or re.search(
                     "QDII|FOF|纳斯达克|纳指|标普|海外", h.get("name", ""), re.I):
-                offshore.add("fund:" + code)
+                offshore.add("fund:" + PRIMARY.get(code, code))
     direct = {h["id"]: industries()[1].get(str(h.get("code", ""))[-6:]) for h in snapshot["holdings"]
               if h["id"] not in funds and h["channel"] == "场内"}
-    codes = set(funds.values()) | set(extra)
+    products = {}
+    for h in snapshot["holdings"]:
+        code = funds.get(h["id"])
+        if not code:
+            continue
+        name = h.get("name") or ""
+        if code in {"000218", "022502", "518680", "518800", "518880", "159937"} or re.search(
+                r"上海金ETF|黄金ETF|黄金交易型", name, re.I) and not re.search("黄金股|黄金产业", name):
+            products[code] = "gold"
+        elif code in {"003376", "003547", "161119", "675091"} or re.search(
+                "纯债|国开债|短债|国债ETF|中债新综指", name):
+            products[code] = "bond"
+    codes = (set(funds.values()) - products.keys()) | set(extra)
+    requested = set(codes)
+    codes.update(PRIMARY[c] for c in requested if c in PRIMARY)
+    if "000369" in codes:
+        codes.add("IXJ")
+    if "159502" in codes:
+        codes.add("XBI")
+    if "019524" in codes:
+        codes.add("513110")
     targets = {code: LINKS[code][2:] for code in codes if code in LINKS}
+    if "019524" in codes:
+        targets.update({"019524": "513110", "019525": "513110"})
+    if "040046" in codes:
+        targets.update({"040046": "159632", "014978": "159632"})
     if codes:
         codes.update(targets.values())
         codes.update(("QQQ", "SPY", "metadata"))
         codes.update(offshore)
+    codes.update("bond:" + code for code, kind in products.items() if kind == "bond")
     deadline = monotonic() + 9
     reports_by_code = load_codes(codes, get, today, deadline)
+    bonds = {code: reports_by_code.pop("bond:" + code, None) for code, kind in products.items() if kind == "bond"}
+    for code in requested:
+        first = PRIMARY.get(code, code)
+        src = reports_by_code.get(code)
+        prior = reports_by_code.get(first)
+        if src and (not prior or (src["date"], len(src["stocks"])) > (prior["date"], len(prior["stocks"]))):
+            reports_by_code[first] = {**src, "source": code + " " + src.get("source", "股票明细")}
     children = set()
     for key in offshore:
         fund = reports_by_code.pop(key, None)
@@ -170,13 +261,18 @@ def reports(snapshot, get, today, extra=()):
             continue
         if stock and stock["date"] == fund["date"]:
             rows = fund["stocks"] + stock["stocks"]
-            if sum(s["pct"] for s in rows) <= 100.01:
+            if sum(s["pct"] for s in rows) <= 100.01 and len({s["code"] for s in rows}) == len(rows):
                 fund = {**fund, "stocks": rows, "source": fund["source"] + " + 天天基金"}
         reports_by_code[code] = fund
         children.update(row["code"] for row in fund["stocks"] if row.get("fund"))
-    children = {c for c in children if re.fullmatch("[0-9]{6}", c)}
+    for code in requested:
+        first = PRIMARY.get(code, code)
+        shared = reports_by_code.get(first)
+        if first != code and shared:
+            reports_by_code[code] = {**shared, "source": "同组合 " + first + " · " + shared.get("source", "披露")}
+    children = {c for c in children if re.fullmatch("[0-9]{6}", c) or c == "IXJ"}
     metadata = dict(reports_by_code.pop("metadata", None) or {})
-    tickers = sorted({r["code"] for k in ("QQQ", "SPY")
+    tickers = sorted({r["code"] for k in ("QQQ", "SPY", "IXJ", "XBI")
                       for r in (reports_by_code.get(k) or {}).get("stocks", [])
                       if re.fullmatch("[A-Z]{1,5}", r["code"])})
     batches = {"names:" + ",".join(tickers[i:i+95]) for i in range(0, len(tickers), 95)}
@@ -187,7 +283,8 @@ def reports(snapshot, get, today, extra=()):
         else:
             reports_by_code[key] = result
     return {"revision": snapshot["revision"], "funds": funds, "reports": reports_by_code, "metadata": metadata,
-            "industryDate": industries()[0], "direct": direct, "targets": targets}
+            "industryDate": industries()[0], "direct": direct, "targets": targets,
+            "portfolios": {c: PRIMARY.get(c, c) for c in requested}, "products": products, "bonds": bonds}
 
 
 def load_codes(codes, get, today, deadline):

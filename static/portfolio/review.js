@@ -90,9 +90,16 @@
       return {...h,value,day:q?.date,stale:q?.stale};
     });
     if (!positions.length) return '<p>暂无持仓。</p>';
-    const {base,actual,estimate,missing,unknown,roots,top,overlap,groups,highlights} =
+    const {base,actual,estimate,missing,unknown,roots,top,overlap,groups,highlights,productValues} =
       portfolioExposure.calculate(positions, exposure, {group,links,proxy});
     const pct = n => base ? (100*n/base).toFixed(2)+'%' : '—';
+    const products=roots.filter(r=>exposure.products?.[r.code]).map(r=>{
+      const report=exposure.bonds?.[r.code];
+      const parts=report?.bonds.map(b=>esc(b.name)+' '+esc(b.code)+' · '+b.pct+'% · '+
+        fmtMoney(r.value*b.pct/100)).join('<br>');
+      return [label(r.h),exposure.products[r.code]==='gold'?'黄金产品':'债券产品',fmtMoney(r.value),
+        parts?esc(report.date)+'<br>'+parts:'未拆分'];
+    });
     const featured = (mode,key,name) => '<button data-jump="'+mode+'" data-key="'+key+'">'+name+'<strong>'+
       (highlights[key]>0 ? fmtMoney(highlights[key]) : '未识别')+'</strong></button>';
     const sources = roots.map(r=>[label(r.h),esc(r.h.channel),Number.isFinite(r.value)?fmtMoney(r.value)+
@@ -113,15 +120,18 @@
       '<section class="px-featured">'+featured('company','NVDA','英伟达')+featured('country','美国','美国')+
         featured('industry','信息技术','信息技术')+'</section>'+
       cards([['可计价持仓',fmtMoney(base)],['披露与直持',fmtMoney(actual)],['代理估算',fmtMoney(estimate)],
-        [dimensions[group]+'未识别',fmtMoney(unknown)],['前十家公司占比',pct(top)]])+
+        ['其他未识别 · '+dimensions[group],fmtMoney(unknown)],['前十家公司占比',pct(top)]])+
+      (products.length?'<details><summary>黄金产品 '+fmtMoney(productValues.gold)+' · 债券产品 '+fmtMoney(productValues.bond)+
+        ' · 查看明细</summary><p>按产品市值单列，未计入股票穿透或其他未识别。产品市值不等于纯黄金或纯债敞口。前五大债券按报告净值比例折算，不重复计入。</p>'+
+        table(['持仓','类别','确认市值','债券披露与折算金额'],products)+'</details>':'')+
       '<p>按人民币确认市值折算，缺价 '+missing+' 项未计入。持仓报告与估值日可能不同，未知不等于零。'+
-      (proxy?'代理保留已披露的子基金权重。直接代理整只基金时使用跟踪比例（未设置按 100%），替换原成分，不重复计入。':'默认按已披露持仓和直持折算。启用代理可对照指数跟踪情景。')+'</p>'+
+      (proxy?'整只代理按跟踪比例（未设置按 100%）替换原成分。生物科技使用 XBI，全球医疗使用限权指数 ETF IXJ 近似估算。联接产品保留已披露目标权重。':'默认按已披露持仓和直持折算。启用代理可对照指数跟踪情景。')+'</p>'+
       '<div class="rv-tools"><input type="search" id="px-search" placeholder="筛选当前维度或代码" aria-label="筛选穿透结果"></div>'+
       '<details><summary>来源与缺口 · '+roots.length+' 项</summary>'+
         table(['持仓','渠道','确认市值','报告截止日','本维度已识别','缺口原因'],sources)+
-        '<p>天天基金、QDII Lens 及手录报告按净值权重逐层相乘。QQQ / SPY 来自 Invesco / State Street 的 ETF 持仓，代理纳斯达克100 / 标普500。中文名含腾讯行情名称与本地译名，行业及总部参考公开标普成分分类和本地映射，境内行业快照 '+esc(exposure.industryDate)+
+        '<p>天天基金、基谱、QDII Lens 及手录报告按净值权重逐层相乘。QQQ / SPY 代理纳斯达克100 / 标普500。XBI 代理标普生物科技精选行业指数，IXJ 跟踪的医疗指数有权重上限。ETF 成分来自 Invesco、State Street 与 iShares。中文名含腾讯行情名称与本地译名，行业及总部参考公开标普成分分类和本地映射，境内行业快照 '+esc(exposure.industryDate)+
         '。地区按公司总部或已知归属，币种按证券交易币种，不代表对冲后敞口。行业分类体系存在差异。</p></details>'+
-      '<details><summary>跨基金重合度 · '+overlap.length+' 对</summary><p>逐家公司取两只基金已识别权重的较小值后相加。缺失部分不放大，同代码跨账户合并。</p>'+
+      '<details><summary>跨基金重合度 · '+overlap.length+' 对</summary><p>逐家公司取两只基金已识别权重的较小值后相加。缺失部分不放大，同代码跨账户及已核实的同组合份额合并。</p>'+
       (overlap.length?table(['基金 A','基金 B','共同公司','权重重合'],overlap.map(x=>[label(x.a),label(x.b),x.count,(100*x.ratio).toFixed(2)+'%'])):'至少需要两只可穿透基金。')+'</details>'+
       '<details><summary>补充联接 / FOF / QDII 报告 · '+Object.keys(links).length+' 只</summary>'+
       '<p>按「母基金代码 子基金代码 占净值百分比 报告日」逐行粘贴，可多层。子基金可填六位代码、QQQ、SPY，补查仅发送公开代码。手录替代同母基金在线报告，仅本次窗口有效。示例仅说明格式。</p>'+

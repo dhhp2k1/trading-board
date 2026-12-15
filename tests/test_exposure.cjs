@@ -2,6 +2,27 @@ const test=require('node:test');
 const assert=require('node:assert/strict');
 const {calculate,parseLinks,indexOfHolding}=require('../static/portfolio/exposure.js');
 const day='2026-09-30';
+test('Korean numeric tickers and cross-listed issuers retain exchange currencies',()=>{
+ const {security}=require('../static/portfolio/exposure.js');
+ for (const [code,name] of [['000660','SK海力士'],['005930','三星电子']]) {
+   const r=security({code,name},{});
+   assert.equal(r.country,'韩国'); assert.equal(r.currency,'KRW');
+   assert.notEqual(r.company,security({code,name:'境内股票'},{}).company);
+ }
+ assert.equal(security({code:'02899',name:'紫金矿业'},{}).company,'601899');
+ assert.equal(security({code:'02899',name:'紫金矿业'},{}).currency,'HKD');
+ assert.equal(security({code:'ROPSW'},{}).company,security({code:'ROP.CHF'},{}).company);
+});
+test('ring-fenced product values and unclassified remainder reconcile without overstating company coverage',()=>{
+ const hs=['000218','003376','021778','270042'].map((code,i)=>({code,id:code,shares:1,value:100*(i+1)}));
+ const funds=Object.fromEntries(hs.map(h=>[h.id,h.code]));
+ const target={date:day,stocks:[{code:'159941',fund:true,pct:90}]};
+ const data={funds,products:{'000218':'gold','003376':'bond'},portfolios:{'021778':'270042'},
+   reports:{'021778':target,'270042':target,'159941':{date:day,stocks:[{code:'NVDA',pct:10}]}}};
+ const r=calculate(hs,data);
+ assert.equal(r.actual,63); assert.equal(r.unknown,637); assert.equal(r.overlap.length,0);
+ assert.equal(r.unknown+r.actual+r.productValues.gold+r.productValues.bond,r.base);
+});
 const positions=[{id:'a',name:'纳指100',shares:20,value:1000},{id:'b',name:'另一账户',shares:10,value:500},
   {id:'c',name:'另一个基金',shares:10,value:500}];
 const report=stocks=>({date:day,stocks});

@@ -6,11 +6,53 @@ from datetime import date
 from unittest.mock import patch
 
 import portfolio_exposure as exposure
-from portfolio_overseas import issuer, spy_sheet
+from portfolio_overseas import issuer, spy_sheet, healthcare
 
 
 class ExposureTests(unittest.TestCase):
     day = date(2026, 12, 15)
+
+    def test_quarterly_current_column_only(self):
+        name = "景顺长城纳斯达克科技市值加权交易型开放式指数证券投资基金（QDII）"
+        cells = ["1", name, "94.15%", "—", "1", name, "82.35%", "-11.80"]
+        html = ('<title>季报（017091）</title>"datePublished":"2026-09-30"'
+                '前十名基金投资明细<table>上一期报告 本期报告 占基金资产净值比例<tr>' +
+                ''.join(f'<td>{x}</td>' for x in cells) + '</tr></table>')
+        result = exposure.quarterly_funds(html, "017091", self.day)
+        self.assertEqual(result["stocks"][0]["pct"], 82.35)
+        self.assertEqual(result["stocks"][0]["code"], "159509")
+        self.assertIsNone(exposure.quarterly_funds(html, "019524", self.day))
+        self.assertIsNone(exposure.quarterly_funds(html.replace("82.35%", "—"), "017091", self.day))
+
+    def test_share_class_disclosure_preserves_fund_ids(self):
+        def fake(code, get, today):
+            if code == "fund:270042":
+                return dict(date="2026-09-30", stocks=[dict(code="159941", fund=True, pct=90.61)])
+            if code == "159941":
+                return dict(date="2026-09-30", stocks=[dict(code="NVDA", pct=7.6)])
+        hs = [dict(id=c, code=c, channel="场外", shares=1) for c in ("021778","270042","000218","003376")]
+        with patch.object(exposure, "_CACHE", {}), patch.object(exposure, "fetch", fake):
+            result = exposure.reports(dict(revision=1, holdings=hs), None, self.day)
+        self.assertEqual(result["funds"]["021778"], "021778")
+        self.assertEqual(result["reports"]["021778"]["stocks"][0]["pct"], 90.61)
+        self.assertEqual(result["products"], {"000218":"gold","003376":"bond"})
+
+    def test_bonds_distinct_even_if_truncated_name_matches(self):
+        html = '债券名称</th>' + ''.join(
+            f'<tr><td>24国开</td><td>10%</td><td newcode="ZQ_{c}"></td></tr>'
+            for c in ["240201.IB","240205.IB"]) + '持仓截止日期: 2026-09-30'
+        self.assertEqual(len(exposure.bond_report(html,self.day)["bonds"]),2)
+
+    def test_ixj_separates_market_currency_and_cash(self):
+        csv = '''iShares Global Healthcare ETF
+Fund Holdings as of,"Dec 11, 2026"
+Ticker,Name,Asset Class,Weight (%),Location,Currency,Market Currency
+MRK,US issuer,Equity,55,United States,USD,USD
+MRK,German issuer,Equity,44,Germany,USD,EUR
+USD,Dollar,Cash,1,United States,USD,USD'''
+        result = healthcare(lambda *a,**k:csv, self.day)
+        self.assertEqual([r["code"] for r in result["stocks"]], ["MRK","MRK.EUR"])
+        self.assertEqual(result["stocks"][1]["country"], "德国")
 
     def test_qdii_only_nav_and_exact_fund(self):
         text = """持仓截至 <strong>2026-09-30</strong>基金投资 92.09%

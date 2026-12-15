@@ -34,26 +34,51 @@ const portfolioExposure = (() => {
     ALAB:['美国','信息技术'], ALNY:['美国','医疗保健'], MSTR:['美国','信息技术'], NBIS:['荷兰','信息技术'],
     CRWV:['美国','信息技术'], PDD:['中国内地','可选消费'], BABA:['中国内地','可选消费'],
     TCEHY:['中国内地','通信服务'], JD:['中国内地','可选消费'], BIDU:['中国内地','通信服务'] };
-  function security(row, metadata) {
+  const india=new Set('ICICIBC HDFCB RELIANCE MM SBIN BHARTI AXSB TTAN APHS ETERNAL'.split(' '));
+  const listings = {
+    ROPSW:['ROCHE','罗氏','瑞士','CHF'], 'ROP.CHF':['ROCHE','罗氏','瑞士','CHF'],
+    'RO.CHF':['ROCHE','罗氏','瑞士','CHF'], 'NOVN.CHF':['NOVN','诺华','瑞士','CHF'],
+    NOVN:['NOVN','诺华','瑞士','CHF'], 'AZN.GBP':['AZN','阿斯利康','英国','GBP']
+  };
+  function security(row, metadata, fundCode) {
     const code = String(row.code).toUpperCase().replace(/^(?:HK|SH|SZ|BJ)(?=\d)/,'').replace(/\.HK$/,'')
       .replace(/\.US$/,'').replace(/^BRK[ /-]/,'BRK.');
     const raw = /^\d{1,4}$/.test(code) ? code.padStart(5,'0') : code;
+    if ((raw==='000660' && /海力士|HYNIX/i.test(row.name)) ||
+        (raw==='005930' && /三星电子|SAMSUNG ELECTRONICS/i.test(row.name))) {
+      return {company:raw+'.KR',name:raw==='000660'?'SK海力士':'三星电子',
+        country:'韩国',industry:'信息技术',currency:'KRW'};
+    }
+    if (fundCode==='006105' && india.has(raw))
+      return {company:raw+'.IN',name:row.name,country:'印度',industry:row.industry,currency:'INR'};
+    const listing=raw==='AZN' && /\(UK\)|英国/i.test(row.name) ? listings['AZN.GBP'] : listings[raw];
+    if (listing) {
+      const [company,name,country,currency]=listing;
+      return {company,name,country,currency,industry:'医疗保健'};
+    }
+    if (raw==='02899' && /紫金矿业|ZIJIN/i.test(row.name))
+      return {company:'601899',name:'紫金矿业',country:'中国内地',industry:row.industry,currency:'HKD'};
+    if (raw==='ASX' && /日月光|ASE TECHNOLOGY/i.test(row.name))
+      return {company:'ASX',name:'日月光半导体',country:'中国台湾',industry:'信息技术',currency:'USD'};
     const key = Object.hasOwn(aliases,raw) ? aliases[raw] : raw;
     const local = /^\d{6}$/.test(raw), hk = /^\d{5}$/.test(raw);
     const meta = metadata[key] || metadata[raw] || {};
     const [region, sector] = extra[key] || [];
     return { company:key, name:labels[key] || names[key] || meta.name || row.name || key,
       country:row.country || meta.country || region || (local || china.has(key) ? '中国内地' : tech.has(key) ? '美国' : null),
-      industry:row.industry || meta.industry || sector || (tech.has(key) ? '信息技术' : null),
+      industry:row.industry || meta.industry || sector || (tech.has(key) ? '信息技术' :
+        ['159502','000369'].includes(fundCode) ? '医疗保健' : null),
       currency:row.currency || (local ? 'CNY' : hk ? 'HKD' : raw.endsWith('.TW') ? 'TWD' :
         metadata[raw] || names[raw] || raw==='GOOGL' ? 'USD' : null) };
   }
 
   function indexOfHolding(h, target) {
+    if (h.code==='159502') return 'XBI';
+    if (h.code==='000369') return 'IXJ';
     const ref = [h.code, target, String(h.referenceSymbol || '').replace(/^(sh|sz)/,'')];
     const desc = [h.underlying,h.underlyingId,h.name].join(' ').replace(/\s/g,'').toUpperCase();
     if (/等权|增强|杠杆|反向|低波|备兑|红利|成长|价值|精选|科技|ESG/.test(desc)) return null;
-    if (ref.some(k=>['513100','159941','159632','040046','014978','270042','QQQ','QQQM'].includes(k)) || /纳斯达克100|纳指100|NASDAQ100/.test(desc)) return 'QQQ';
+    if (ref.some(k=>['513100','513110','159941','159632','040046','014978','270042','QQQ','QQQM'].includes(k)) || /纳斯达克100|纳指100|NASDAQ100/.test(desc)) return 'QQQ';
     if (ref.some(k=>['513500','159612','050025','006075','018738','SPY','IVV','VOO'].includes(k)) || /标普500|S&P500/.test(desc)) return 'SPY';
     return null;
   }
@@ -83,7 +108,7 @@ const portfolioExposure = (() => {
     const {links={},proxy=false,group='company'} = options;
     const groups = new Map(), roots=[], vectors=new Map(), companies=new Map();
     let base=0, actual=0, estimate=0, missing=0;
-    const highlights={NVDA:0,'美国':0,'信息技术':0};
+    const highlights={NVDA:0,'美国':0,'信息技术':0},productValues={gold:0,bond:0};
     for (const h of positions) {
       if (!(h.shares>0)) continue;
       const code = funds[h.id] || String(h.code).replace(/^(sh|sz|bj)/,'');
@@ -92,9 +117,15 @@ const portfolioExposure = (() => {
       roots.push(root);
       if (!Number.isFinite(value) || value<=0) { missing++; root.issues.add('缺确认价格'); continue; }
       base += value;
+      if (data.products?.[code]) {
+        const type=data.products[code];
+        productValues[type]+=value;
+        root.issues.add(type==='gold'?'黄金产品，单列':'债券产品，单列');
+        continue;
+      }
       const weights=new Map();
-      function add(row, amount, path, estimated) {
-        const s=security(row,metadata);
+      function add(row, amount, path, estimated, fundCode) {
+        const s=security(row,metadata,fundCode);
         if (!s.company || !(amount>0)) return;
         weights.set(s.company,(weights.get(s.company)||0)+amount/value);
         companies.set(s.company,(companies.get(s.company)||0)+amount);
@@ -128,7 +159,7 @@ const portfolioExposure = (() => {
             } else walk(row.code,part,next,[...visited,ticker],estimated);
           }
           else if (/ETF|交易型开放式|交易所交易基金/i.test(row.name||'')) root.issues.add('待匹配子基金');
-          else add(row,part,next,estimated);
+          else add(row,part,next,estimated,ticker);
         }
       }
       if (Object.hasOwn(direct,h.id)) {
@@ -136,18 +167,19 @@ const portfolioExposure = (() => {
       } else {
         const target=targets[code] || String(h.referenceSymbol||'').replace(/^(sh|sz)/,'');
         const index=indexOfHolding(h,target);
-        const substitute=proxy && !links[code] && !reports[code]?.stocks.some(x=>x.fund) &&
+        const substitute=proxy && !links[code] && (index==='IXJ' || !reports[code]?.stocks.some(x=>x.fund)) &&
           (reports[index] ? index : reports[target] ? target : null);
         if (substitute && substitute!==code) {
           const scale=Number.isFinite(h.exposure) && h.exposure>=0 && h.exposure<=1 ? h.exposure : 1;
-          walk(substitute,value*scale,[code+' 代理比例 '+(scale*100).toFixed(2)+'%'],[],true);
+          walk(substitute,value*scale,[code+(substitute==='IXJ'?' 医疗限权指数近似':'')+' 代理比例 '+(scale*100).toFixed(2)+'%'],[],true);
           if (scale<1) root.issues.add('未代理部分');
         } else walk(code,value,[],[],false);
         if (weights.size) {
-          const vector=vectors.get(code) || {code,name:h.name,total:0,weights:new Map()};
+          const portfolio=data.portfolios?.[code]||code;
+          const vector=vectors.get(portfolio) || {code:portfolio,name:h.name,total:0,weights:new Map()};
           vector.total+=value;
           for (const [key,w] of weights) vector.weights.set(key,(vector.weights.get(key)||0)+w*value);
-          vectors.set(code,vector);
+          vectors.set(portfolio,vector);
         }
       }
     }
@@ -161,7 +193,8 @@ const portfolioExposure = (() => {
       overlap.push({a,b,ratio,count});
     }
     const top=[...companies.values()].sort((a,b)=>b-a).slice(0,10).reduce((a,b)=>a+b,0);
-    return {base,actual,estimate,missing,highlights,unknown:Math.max(0,base-actual-estimate),roots,top,
+    const unknown=Math.max(0,base-actual-estimate-productValues.gold-productValues.bond);
+    return {base,actual,estimate,missing,highlights,unknown,productValues,roots,top,
       overlap:overlap.sort((a,b)=>b.ratio-a.ratio),groups:[...groups.values()].sort((a,b)=>b.amount-a.amount)};
   }
   return {calculate,parseLinks,indexOfHolding,security};

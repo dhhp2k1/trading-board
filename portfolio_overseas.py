@@ -49,7 +49,32 @@ def chinese_names(tickers, get):
     return names
 
 
-def spy_sheet(raw):
+def healthcare(get, today):
+    url = "https://www.ishares.com/us/products/239744/ishares-global-healthcare-etf/latest-holdings.csv"
+    text = get(url, timeout=6).lstrip("\ufeff")
+    header, body = text.split("Ticker,Name,", 1)
+    if not header.startswith("iShares Global Healthcare ETF"):
+        return None
+    month, day, year = re.search(r'Fund Holdings as of,"(\w+) (\d+), (\d+)"', header).groups()
+    stamp = date(int(year), "Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split().index(month)+1, int(day))
+    countries = {**COUNTRIES, "United States": "美国", "Japan": "日本", "Germany": "德国", "France": "法国",
+                 "Australia": "澳大利亚", "Denmark": "丹麦", "Belgium": "比利时", "China": "中国内地",
+                 "Brazil": "巴西", "Sweden": "瑞典"}
+    rows = []
+    for r in csv.DictReader(io.StringIO("Ticker,Name," + body)):
+        if r.get("Asset Class") != "Equity" or float(r["Weight (%)"]) <= 0:
+            continue
+        ticker, currency = r["Ticker"], r["Market Currency"]
+        # Identical symbols on different exchanges (e.g. German and US MRK) are not the same issuer.
+        key = ticker if currency == "USD" else ticker + "." + currency
+        rows.append(dict(code=key, name=r["Name"], currency=currency, industry="医疗保健",
+                         country=countries.get(r["Location"]), pct=float(r["Weight (%)"])))
+    if stamp <= today and 85 < sum(r["pct"] for r in rows) <= 100.01:
+        return dict(date=stamp.isoformat(), source="iShares IXJ", stocks=rows)
+    return None
+
+
+def spy_sheet(raw, ticker="SPY"):
     with zipfile.ZipFile(io.BytesIO(raw)) as archive:
         def read(name):
             if archive.getinfo(name).file_size > 8000000:
@@ -65,7 +90,7 @@ def spy_sheet(raw):
                 if value is not None:
                     fields[cell.get("r")[0]] = strings[int(value)] if cell.get("t") == "s" else value
             rows[row.get("r")] = fields
-    if rows["2"]["B"] != "SPY" or rows["5"]["E"] != "Weight" or rows["5"]["B"] != "Ticker":
+    if rows["2"]["B"] != ticker or rows["5"]["E"] != "Weight" or rows["5"]["B"] != "Ticker":
         raise ValueError("持仓格式变化")
     day, month, year = rows["3"]["B"].split()[-1].split("-")
     stamp = date(int(year), "Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split().index(month.title())+1, int(day))
@@ -80,12 +105,18 @@ def issuer(code, get, today):
         stamp = date.fromisoformat(report["effectiveBusinessDate"])
         entries = [(r["ticker"], r["issuerName"], r["percentageOfTotalNetAssets"], r.get("currency"))
                    for r in report["holdings"] if r.get("securityTypeCode") in ("COM", "ADR", "DRNY", "REIT")]
-    elif code == "SPY":
-        stamp, entries = spy_sheet(http_pool.get_bytes(SPY, headers={"User-Agent": "Mozilla/5.0"}, timeout=6))
+    elif code == "IXJ":
+        return healthcare(get, today)
+    elif code in ("SPY", "XBI"):
+        url = SPY.replace("-spy.xlsx", "-" + code.lower() + ".xlsx")
+        stamp, entries = spy_sheet(http_pool.get_bytes(url, headers={"User-Agent": "Mozilla/5.0"}, timeout=6), code)
     else:
         return None
     rows = [{"code": ticker.strip(), "name": name, "pct": float(weight), "currency": currency}
             for ticker, name, weight, currency in entries if ticker and 0 < float(weight) <= 100]
     if stamp > today or not 85 < sum(row["pct"] for row in rows) <= 100.01:
         return None
+    if code == "XBI":
+        for row in rows:
+            row["industry"] = "医疗保健"
     return {"date": stamp.isoformat(), "stocks": rows, "source": "Invesco" if code == "QQQ" else "State Street"}
