@@ -143,10 +143,12 @@
   if (!button || !box || !window.board) return;
   const enabled = () => state.chartGuide?.enabled !== false;
   const indicator = "BoardGuideCost";
+  const estimates = new Map();
   let selected = null, pinnedTime = null, lastText = "";
   const ready = () => enabled() && shownKey === kkey(state.selected, state.period) && chartData?.bars?.length;
 
   function clear() {
+    estimates.clear();
     box.hidden = true;
     box.replaceChildren();
     lastText = "";
@@ -199,11 +201,13 @@
     if (selected !== key) pinnedTime = null;
     selected = key;
     if (period === "min" && !bars.some(b => valid(b.avg))) {
-      setChartLine(chart, indicator, sessionAverages(bars), look().theme === "linen" ? "#99620d" : "#f6c356", 1.5);
+      const series = sessionAverages(bars);
+      for (const point of series) estimates.set(point.time, point.value);
+      setChartLine(chart, indicator, series, maLines()[0][1], 1.5);
     } else if (periods[period]) {
       const n = periods[period][1];
       const series = bars.map((bar, i) => ({ time: bar.time, value: average(bars, n, i) ?? undefined }));
-      setChartLine(chart, indicator, series, look().theme === "linen" ? "#99620d" : "#f6c356", 1.5);
+      setChartLine(chart, indicator, series, maLines()[0][1], 1.5);
     }
     read(pinnedTime == null ? null : bars.findIndex(b => b.time === pinnedTime));
   }
@@ -225,6 +229,6 @@
     const dataIndex = chartData.bars.findIndex(b => b.time === pinnedTime);
     return dataIndex < 0 ? null : { dataIndex };
   }
-  root.chartGuide = { active: enabled, toggle, refresh, read, cursor };
+  root.chartGuide = { active: enabled, toggle, refresh, read, cursor, estimatedAverage: time => estimates.get(time) };
   refresh();
 })(typeof globalThis !== "undefined" ? globalThis : this);

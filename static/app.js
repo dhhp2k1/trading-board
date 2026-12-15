@@ -1094,7 +1094,10 @@ function colors() {
   if (look().theme === "linen") return state.redUp ? { up: "#c02e38", down: "#08754c" } : { up: "#08754c", down: "#c02e38" };
   return state.redUp ? { up: "#ff3b3b", down: "#26d07c" } : { up: "#26d07c", down: "#ff3b3b" };
 }
-const maLines = () => look().theme === "linen" ? [[5, "#976008"], [10, "#a02e82"], [20, "#245dac"], [60, "#05757e"]] : [[5, "#ffd400"], [10, "#ff5fd2"], [20, "#4fa3ff"], [60, "#3ee6e6"]];
+const priceLineColor = () => look().theme === "linen" ? "#14396b" : "#f4f8ff";
+const maLines = () => look().theme === "linen"
+  ? [[5, "#99600a"], [10, "#a02e82"], [20, "#007c78"], [60, "#7548bb"]]
+  : [[5, "#ffbf38"], [10, "#ff70bd"], [20, "#4fa3ff"], [60, "#3ee6e6"]];
 
 function updateIopv() {
   const price = state.showIopv === false ? null : quotes[state.selected]?.iopv;
@@ -1234,8 +1237,8 @@ function renderChart(d, fit, key = shownKey) {
       candle: {
         type,
         area: {
-          lineColor: look().theme === "linen" ? "#ae480b" : "#ffb000", lineSize: 2, point: { show: false },
-          backgroundColor: area ? [{ offset: 0, color: "rgba(255,176,0,.22)" }, { offset: 1, color: "rgba(255,176,0,0)" }] : "transparent",
+          lineColor: priceLineColor(), lineSize: 2, point: { show: false },
+          backgroundColor: area ? [{ offset: 0, color: "rgba(89,149,213,.15)" }, { offset: 1, color: "rgba(89,149,213,0)" }] : "transparent",
         },
         bar: {
           upColor: c.up, upBorderColor: c.up, upWickColor: c.up,
@@ -1249,14 +1252,16 @@ function renderChart(d, fit, key = shownKey) {
     chart.applyNewData(bars, false);
     const guideOn = Boolean(window.chartGuide?.active?.());
     const hasMa = chart.getIndicatorByPaneId(PRICE_PANE, "MA");
-    if (!intraday && state.showMA !== false && !guideOn && !hasMa) {
-      chart.createIndicator({
+    if (!intraday && state.showMA !== false && !guideOn) {
+      const spec = {
         name: "MA", calcParams: maLines().map(([n]) => n),
         styles: { lines: maLines().map(([, color]) => indicatorLineStyle(color)) },
-      }, true, { id: PRICE_PANE });
-    } else if ((intraday || state.showMA === false || guideOn) && hasMa) chart.removeIndicator(PRICE_PANE, "MA");
+      };
+      if (hasMa) chart.overrideIndicator(spec, PRICE_PANE);
+      else chart.createIndicator(spec, true, { id: PRICE_PANE });
+    } else if (hasMa) chart.removeIndicator(PRICE_PANE, "MA");
     if (intraday && d.bars.some(b => b.avg)) {
-      setChartLine(chart, "BoardAverage", d.bars.map(b => ({ time: b.time, value: b.avg || undefined })), maLines()[0][1]);
+      setChartLine(chart, "BoardAverage", d.bars.map(b => ({ time: b.time, value: b.avg || undefined })), maLines()[0][1], 1.5);
     } else chart.removeIndicator(PRICE_PANE, "BoardAverage");
     const volumeColors = { up: c.up + "99", down: c.down + "99" };
     if (state.showVol === false && volumePane) {
@@ -1387,13 +1392,15 @@ function showLegend(param) {
   const tstr = typeof full.time === "number" ? new Date(full.time * 1000).toISOString().slice(5, 16).replace("T", " ") : full.time;
   const guideOn = Boolean(window.chartGuide?.active?.());
   if (d.type === "line") {
-    $("#legend").innerHTML = `${tag}  ${tstr}  价 <b style="color:var(--white)">${fmt(full.value)}</b>` +
-      (full.avg ? `  均 <b style="color:${maLines()[0][1]}">${fmt(full.avg)}</b>` : "") + `  量 ${fmt(full.volume, 0)}`;
+    const avg = full.avg || (guideOn && window.chartGuide?.estimatedAverage?.(full.time));
+    $("#legend").innerHTML = `${tag}  ${tstr}  价 <b style="color:${priceLineColor()}">${fmt(full.value)}</b>` +
+      (avg ? `  ${full.avg ? "均价" : "估算均价"} <b style="color:${maLines()[0][1]}">${fmt(avg)}</b>` : "") + `  量 ${fmt(full.volume, 0)}`;
     return;
   }
   const k = full.close >= full.open ? "up" : "down";
-  const maHtml = guideOn || state.showMA === false ? "" : maLines().map(([n, color]) => `<b style="color:${color}">MA${n}</b>`).join(" ");
-  $("#legend").innerHTML = `${tag}  ${tstr}  开 <b class="${k}">${fmt(full.open)}</b> 高 <b class="${k}">${fmt(full.high)}</b> 低 <b class="${k}">${fmt(full.low)}</b> 收 <b class="${k}">${fmt(full.close)}</b>  量 ${fmt(full.volume, 0)}  ` +
+  const maHtml = guideOn && state.ctype === "line" ? `<b style="color:${maLines()[0][1]}">均线</b>` :
+    guideOn || state.showMA === false ? "" : maLines().map(([n, color]) => `<b style="color:${color}">MA${n}</b>`).join(" ");
+  $("#legend").innerHTML = `${tag}  ${tstr}  开 <b class="${k}">${fmt(full.open)}</b> 高 <b class="${k}">${fmt(full.high)}</b> 低 <b class="${k}">${fmt(full.low)}</b> 收 <b style="color:${state.ctype === "line" ? priceLineColor() : ""}" class="${k}">${fmt(full.close)}</b>  量 ${fmt(full.volume, 0)}  ` +
     maHtml;
 }
 chart?.subscribeAction("onCrosshairChange", (p) => { showLegend(p); ovLegend(p); });
@@ -1402,7 +1409,7 @@ $("#chart").addEventListener("mouseleave", () => { showLegend(null); ovLegend(nu
 /* ---------- 曲线叠加：其他标的按涨跌幅对齐画在主图上（类似 TradingView 的“对比”） ----------
    以当前视野最左边那根 K 线为基准点，叠加标的换算成“同样涨跌幅下主图的价格”，
    这样主图坐标、均线都不受影响；拖动 / 缩放时重新按新的左边界对齐。 */
-const overlayColors = () => look().theme === "linen" ? ["#315eae", "#b23874", "#515c6a", "#7540a6", "#027679"] : ["#7c9cff", "#ff79c6", "#e0e0e0", "#c792ea", "#3ee6e6"];
+const overlayColors = () => look().theme === "linen" ? ["#42751f", "#b23874", "#515c6a", "#7540a6", "#027679"] : ["#7c9cff", "#ff79c6", "#ff914d", "#c792ea", "#3ee6e6"];
 const ovData = new Map();        // 标的|周期 -> bars
 const ovExhausted = new Set();
 let ovSeries = [];               // [{ sym, name, color }]
@@ -1514,7 +1521,7 @@ function ovLegend(param) {
   const a = ovAnchorIdx ?? 0;
   const mp = (ovVal(main[i]) / ovVal(main[Math.min(a, main.length - 1)]) - 1) * 100;
   const row = (color, name, pct) => `<div><i style="background:${color}"></i>${name} <b class="${cls(pct)}">${pct == null ? "—" : pctStr(pct)}</b></div>`;
-  el.innerHTML = row(look().theme === "linen" ? "#ae480b" : "#ffb000", (quotes[state.selected] || {}).name || displayCode(state.selected), mp) +
+  el.innerHTML = row(priceLineColor(), (quotes[state.selected] || {}).name || displayCode(state.selected), mp) +
     ovSeries.map((o) => row(o.color, ((quotes[o.sym] || {}).name || displayCode(o.sym)) + (o.err ? ` <span class="down">${o.err}</span>`
       : o.al && o.base == null ? ' <span class="muted">（与主图没有重叠的交易时段）</span>' : ""), ovPct(o, i))).join("") +
     `<div class="muted">相对视野左端</div>`;
