@@ -40,8 +40,9 @@ code { background: #1a1408; padding: 0 4px; }
 #clocks span b { color: var(--white); font-weight: normal; }
 
 /* 指数条 */
-#ticker { display: flex; flex: none; overflow-x: auto; scrollbar-width: thin; border-bottom: 1px solid var(--line); }
-.tk { flex: none; padding: 2px 8px; cursor: pointer; border-right: 1px solid #141414; border-bottom: 1px solid #141414;
+#ticker { flex: none; overflow: hidden; border-bottom: 1px solid var(--line); }
+#tickerRail, #tickerItems, #tickerRepeat:not([hidden]) { display: flex; flex: none; width: max-content; }
+.tk { flex: none; padding: 4px 12px; cursor: pointer; border-right: 1px solid var(--line);
   display: flex; justify-content: space-between; gap: 6px; white-space: nowrap; }
 .tk:hover { background: var(--hl); }
 .tk .n { color: var(--text); overflow: hidden; text-overflow: ellipsis; }

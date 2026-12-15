@@ -338,20 +338,64 @@ function tickerItems() {
 
 /* ---------- 顶部指数条 ---------- */
 function renderTicker() {
-  $("#ticker").innerHTML = tickerItems().map(([s, n, fut]) => {
+  const html = tickerItems().map(([s, n, fut]) => {
     const q = quotes[s] || {};
     const info = quoteHealth(s);
     const hint = [fut && "美股常规时段外，自动显示股指期货", quoteHint(info)].filter(Boolean).join(" · ");
     return `<div class="tk${fut ? " fut" : ""}" data-s="${s}" title="${watchText(hint)}"><span class="n">${info.state === "closed" ? "" : quoteBadge(info)} ${n}${fut ? "<sup>夜</sup>" : ""}</span>
       <span class="p ${cls(q.pct)}">${fmt(q.price)} <small>${pctStr(q.pct)}</small></span></div>`;
   }).join("");
+  $("#tickerItems").innerHTML = html;
+  $("#tickerRepeat").innerHTML = html;
 }
-$("#ticker").addEventListener("wheel", e => {
-  const strip = e.currentTarget;
-  if (e.ctrlKey || e.deltaX || strip.scrollWidth <= strip.clientWidth) return;
-  strip.scrollLeft += e.deltaY;
-  e.preventDefault();
-}, { passive: false });
+
+// Animate the persistent rail, so price refreshes never restart the marquee.
+function setupTicker() {
+  const strip = $("#ticker"), rail = $("#tickerRail"), items = $("#tickerItems"), repeat = $("#tickerRepeat");
+  const reduced = window.matchMedia?.("(prefers-reduced-motion: reduce)");
+  const msPerPixel = 1000 / 36;
+  let motion, span = 0;
+  function sync() {
+    if (!motion) return;
+    if (document.hidden || reduced?.matches || strip.matches(":hover")) motion.pause();
+    else motion.play();
+  }
+  function fit() {
+    const width = items.getBoundingClientRect().width;
+    const available = strip.getBoundingClientRect().width;
+    if (!available || width <= available) {
+      motion?.cancel();
+      motion = null;
+      repeat.hidden = true;
+      span = 0;
+      return;
+    }
+    if (span === width) return;
+    const offset = motion ? motion.currentTime % (span * msPerPixel) : 0;
+    motion?.cancel();
+    span = width;
+    repeat.hidden = false;
+    motion = rail.animate([{ transform: "translateX(0)" }, { transform: "translateX(-50%)" }],
+      { duration: span * msPerPixel, iterations: Infinity, easing: "linear" });
+    motion.currentTime = offset;
+    sync();
+  }
+  const observer = new ResizeObserver(fit);
+  observer.observe(items);
+  observer.observe(strip);
+  strip.addEventListener("mouseenter", sync);
+  strip.addEventListener("mouseleave", sync);
+  document.addEventListener("visibilitychange", sync);
+  reduced?.addEventListener("change", sync);
+  strip.addEventListener("wheel", e => {
+    if (!motion || e.ctrlKey) return;
+    const delta = (e.deltaX || e.deltaY) * (e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? strip.clientWidth : 1);
+    const duration = span * msPerPixel;
+    motion.currentTime = ((motion.currentTime + delta * msPerPixel) % duration + duration) % duration;
+    e.preventDefault();
+  }, { passive: false });
+}
+setupTicker();
 $("#ticker").addEventListener("click", (e) => {
   const el = e.target.closest(".tk"); if (el) select(el.dataset.s);
 });
