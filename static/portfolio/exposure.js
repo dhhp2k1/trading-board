@@ -158,7 +158,7 @@ const portfolioExposure = (() => {
               walk(replacement,part,[...next,row.code+' 指数代理'],[...visited,ticker],true);
             } else walk(row.code,part,next,[...visited,ticker],estimated);
           }
-          else if (/ETF|交易型开放式|交易所交易基金/i.test(row.name||'')) root.issues.add('待匹配子基金');
+          else if (/(?:^|[^a-z])ETF(?![a-z])|交易型开放式|交易所交易基金/i.test(row.name||'')) root.issues.add('待匹配子基金');
           else add(row,part,next,estimated,ticker);
         }
       }

@@ -2,6 +2,15 @@ const test=require('node:test');
 const assert=require('node:assert/strict');
 const {calculate,parseLinks,indexOfHolding}=require('../static/portfolio/exposure.js');
 const day='2026-09-30';
+test('Netflix is an equity while unrecognized ETF products remain unresolved',()=>{
+ const data={funds:{a:'021778'},reports:{
+   '021778':{date:day,stocks:[{code:'159941',fund:true,pct:90.61}]},
+   QQQ:{date:day,stocks:[{code:'NFLX',name:'Netflix Inc',pct:2},
+     {code:'OTHER',name:'Other ETF',pct:1},{code:'123456',name:'海外ETF联接',pct:1}]}}};
+ const r=calculate([{id:'a',code:'021778',shares:1,value:10000}],data,{proxy:true});
+ assert.deepEqual(r.groups.map(x=>x.key),['NFLX']);
+ assert.ok(Math.abs(r.estimate-181.22)<1e-6);
+});
 test('Korean numeric tickers and cross-listed issuers retain exchange currencies',()=>{
  const {security}=require('../static/portfolio/exposure.js');
  for (const [code,name] of [['000660','SK海力士'],['005930','三星电子']]) {
