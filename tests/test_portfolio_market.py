@@ -124,25 +124,62 @@ class PortfolioMarketTests(unittest.TestCase):
         self.assertEqual(len(pages), 2)
         self.assertTrue(all("pageIndex=1" in page for page in pages))
 
-    def test_listed_fund_uses_dated_unit_nav_and_keeps_market_and_iopv(self):
+    def test_listed_fund_uses_completed_close_and_keeps_market_and_iopv(self):
         row = self.valuations([self.etf])["listed"]
-        self.assertEqual(row["confirmed"]["method"], "nav")
-        self.assertEqual(row["confirmed"]["price"], 1.2)
-        self.assertEqual(row["confirmed"]["previous"], 1.1)
-        self.assertEqual(row["confirmed"]["date"], self.nav_date)
-        self.assertEqual(row["confirmed_nav_date"], self.nav_date)
+        self.assertEqual(row["confirmed"]["method"], "close")
+        self.assertEqual(row["confirmed"]["price"], 4.2)
+        self.assertEqual(row["confirmed"]["previous"], 4)
+        self.assertEqual(row["confirmed"]["date"], "2026-11-30")
+        self.assertIsNone(row["confirmed_nav_date"])
         self.assertEqual(row["intraday"]["price"], 4.4)
         self.assertEqual(row["intraday"]["date"], "2026-12-01")
         self.assertEqual(row["intraday"]["previousDate"], "2026-11-30")
-        self.assertEqual(row["confirmed"]["previousDate"], "2026-11-26")
+        self.assertEqual(row["confirmed"]["previousDate"], "2026-11-27")
         self.assertEqual(row["etfMeta"]["iopv"], 4.35)
         self.assertEqual(row["etfMeta"]["valuationTime"], "2026-12-01 09:59:00+08:00")
         self.assertAlmostEqual(row["etfMeta"]["premium"], (4.4 / 4.35 - 1) * 100)
         self.assertEqual(row["etfMeta"]["unitNav"], 1.2)
         self.assertEqual(row["etfMeta"]["unitNavDate"], self.nav_date)
-        self.assertEqual(row["etfMeta"]["unitNavSource"], row["confirmed"]["source"])
+        self.assertTrue(row["etfMeta"]["unitNavSource"])
         self.assertAlmostEqual(row["etfMeta"]["navPremium"], (4.4 / 1.2 - 1) * 100)
         self.assertAlmostEqual(row["etfMeta"]["spreadBps"], 20000 * .02 / 8.8)
+
+    def test_cross_border_etf_snapshot_and_review(self):
+        from decimal import Decimal
+        from portfolio_ledger import Ledger
+        from portfolio_review import compare
+        from portfolio_snapshot import summarize
+
+        ledger = Ledger(self.db)
+        asset = dict(id="listed", account="primary", channel="场内", code="513100", symbol="sh513100")
+        ledger.mutate("transactions", dict(asset=asset, date="2026-11-26", shares=1000,
+                                           price=1, fee=0, side="buy"))
+        data = ledger._capture()
+        holdings = ledger._snapshot(data, now=self.now, cutoff=self.now.date())["holdings"]
+        self.prices = [("2026-11-27", 1.02), ("2026-11-30", 1.05), ("2026-12-01", 1.08)]
+        self.nav_date = "2026-11-30"
+        self.quotes = lambda symbols: {"sh513100": dict(price=1.08, prevClose=1.05,
+                                                       time="2026-12-01 10:00:00")}
+        values = self.valuations(holdings, http_get=lambda *a, **kw: self.http(*a, **kw).replace('"1.2"', '"1.00"'))
+        self.assertEqual(values["listed"]["etfMeta"]["unitNav"], 1)
+        summary = summarize(ledger, holdings, data, values)
+        for basis, value in (("confirmed", 1050), ("intraday", 1080)):
+            self.assertEqual(summary[basis]["marketValue"], Decimal(value))
+            self.assertEqual(summary[basis]["periodPnl"], Decimal(30))
+        review = compare(ledger, data, self.now, "2026-11-27", "2026-11-30")
+        self.assertEqual(review["rows"][0]["actual"], 30)
+        self.assertNotIn("2026-12-01", review["dates"])
+
+    def test_gap_cannot_match_older_identical_close(self):
+        self.prices = [("2026-11-26", 4), ("2026-11-27", 4.2)]
+        row = self.valuations([self.etf])["listed"]
+        self.assertIsNone(row["confirmed"])
+        self.assertIsNone(row["intraday"]["previous"])
+        self.assertEqual(row["intraday"]["missingBaselineDate"], "2026-11-30")
+
+    def test_listed_lof_keeps_nav(self):
+        row = self.valuations([{**self.etf, "symbol": "sz160119"}])["listed"]
+        self.assertEqual(row["confirmed"]["method"], "nav")
 
     def test_cache_cannot_promote_incomplete_bar_at_close(self):
         self.market_quote = False
@@ -150,8 +187,10 @@ class PortfolioMarketTests(unittest.TestCase):
         self.assertEqual(self.valuations([self.etf])["listed"]["intraday"]["price"], 4.2)
         self.now += timedelta(seconds=10)
         row = self.valuations([self.etf])["listed"]
-        self.assertEqual(row["intraday"]["price"], 4.2)
-        self.assertTrue(row["intraday"]["stale"])
+        self.assertIsNone(row["intraday"])
+        self.assertIsNone(row["confirmed"])
+        self.assertEqual(row["etfMeta"]["expectedCloseDate"], "2026-12-01")
+        self.assertEqual(row["etfMeta"]["lastCloseDate"], "2026-11-30")
 
     def test_market_uses_latest_batch_without_rewriting_sqlite_each_tick(self):
         requests = []
@@ -370,7 +409,7 @@ class PortfolioMarketTests(unittest.TestCase):
             raise OSError("offline")
 
         rows = self.valuations([self.etf, self.fund], http_get=offline)
-        self.assertEqual(rows["listed"]["confirmed"]["price"], 1.2)
+        self.assertEqual(rows["listed"]["confirmed"]["price"], 4.2)
         self.assertTrue(rows["listed"]["confirmed"]["stale"])
         self.assertTrue(rows["listed"]["intraday"]["stale"])
         self.assertTrue(rows["otc"]["confirmed"]["stale"])
@@ -396,18 +435,17 @@ class PortfolioMarketTests(unittest.TestCase):
         self.assertEqual(point["method"], "close")
         self.assertTrue(point["fallback"])
         self.assertIsNone(point["previous"])
-        self.assertEqual(row["confirmed"]["price"], 1.2)
+        self.assertEqual(row["confirmed"]["price"], 4.2)
         self.assertEqual(row["etfMeta"]["unitNav"], 1.2)
         self.assertIsNone(row["etfMeta"]["navPremium"])
 
-    def test_missing_market_and_close_can_fall_back_to_dated_nav(self):
+    def test_missing_market_and_close_cannot_use_nav(self):
         self.market_quote = False
         self.prices = []
         row = self.valuations([self.etf])["listed"]
-        self.assertEqual(row["intraday"]["price"], 1.2)
-        self.assertEqual(row["intraday"]["method"], "nav")
-        self.assertTrue(row["intraday"]["fallback"])
-        self.assertIsNone(row["intraday"]["previous"])
+        self.assertIsNone(row["intraday"])
+        self.assertIsNone(row["confirmed"])
+        self.assertEqual(row["etfMeta"]["expectedCloseDate"], "2026-11-30")
 
     def test_missing_dated_nav_does_not_use_trade_price_or_iopv_as_confirmed(self):
         def undated_nav(url, **kwargs):
@@ -416,7 +454,7 @@ class PortfolioMarketTests(unittest.TestCase):
             return self.http(url, **kwargs)
 
         row = self.valuations([self.etf], http_get=undated_nav)["listed"]
-        self.assertIsNone(row["confirmed"])
+        self.assertEqual(row["confirmed"]["price"], 4.2)
         self.assertIsNone(row["confirmed_nav_date"])
         self.assertIsNone(row["etfMeta"]["unitNav"])
         self.assertIsNone(row["etfMeta"]["navPremium"])

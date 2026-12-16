@@ -994,7 +994,7 @@ function renderIntradayReference(details) {
 function renderValuationDetail(h, m) {
   const etf = m.record?.etfMeta;
   const confirmed = m.record?.confirmed;
-  const confirmsClose = h.channel === '场内' && m.record && !etf;
+  const confirmsClose = h.channel === '场内' && m.record && (!etf || etf.expectedCloseDate || confirmed?.method === 'close');
   const confirmedDate = confirmsClose ? confirmed?.date : m.record?.confirmed_nav_date || confirmed?.date;
   const marketQuote = m.record?.intraday;
   const missingMarket = h.channel === '场内' && m.record && (!marketQuote || marketQuote.fallback);
@@ -1053,7 +1053,10 @@ function renderValuationDetail(h, m) {
       <div class="text-muted">${provenance}</div>
       <div class="text-muted">${confirmsClose ? '确认收盘价日期' : h.channel === '场内' && !etf ? '确认估值日期' : '确认净值日期'} ${escapeHtml(confirmedDate || '—')}</div>
       ${missingMarket ? '<div class="text-muted">场内行情缺失</div>' : ''}
-      ${etf && !confirmedDate ? '<div class="text-muted">暂无有日期的单位净值</div>' : ''}
+      ${etf?.expectedCloseDate && !confirmedDate ? `<div class="text-muted">缺少收盘价 ${escapeHtml(etf.expectedCloseDate)}</div>` : ''}
+      ${etf?.expectedMarketDate && missingMarket ? `<div class="text-muted">缺少成交价 ${escapeHtml(etf.expectedMarketDate)}</div>` : ''}
+      ${m.quote?.missingBaselineDate ? `<div class="text-muted">缺少可核对的前收价 ${escapeHtml(m.quote.missingBaselineDate)}</div>` : ''}
+      ${etf && !etf.unitNavDate ? '<div class="text-muted">暂无有日期的单位净值</div>' : ''}
     </div>
     ${extra}
   </div>`;

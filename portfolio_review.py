@@ -3,7 +3,7 @@ from collections import Counter
 from decimal import Decimal, localcontext
 
 from portfolio_ledger import ZERO, day, public
-from portfolio_market import _listed_symbol, _read_cache, _rows
+from portfolio_market import _completed, _listed_etf, _listed_symbol, _read_cache, _rows
 
 
 def history(asset, path, now):
@@ -11,7 +11,10 @@ def history(asset, path, now):
     key = "close:" + str(_listed_symbol(asset)) if listed else "nav:" + asset["code"]
     cached = _read_cache(path, key)[0] or {}
     rows = cached.get("rows" if listed else "navHistory", [])
-    return {d: Decimal(str(p)) for d, p in _rows(rows, now)}
+    rows = _rows(rows, now)
+    if listed and _listed_etf(_listed_symbol(asset)):
+        rows = _completed(rows, now)
+    return {d: Decimal(str(p)) for d, p in rows}
 
 
 def compare(ledger, data, now, start=None, end=None):

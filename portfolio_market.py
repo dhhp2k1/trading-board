@@ -559,6 +559,24 @@ def _listed_fund(symbol):
     )
 
 
+def _listed_etf(symbol):
+    # Keep LOFs and other listed funds on their existing NAV basis.
+    return _listed_fund(symbol) and (
+        symbol.startswith(("sh51", "sh52", "sh53", "sh56", "sh58", "sz158", "sz159"))
+        or symbol in catalog()[0]
+    )
+
+
+def _etf_day(now, cutoff):
+    from quote_provider import HOLIDAYS
+    day = now.date()
+    if now.time() < cutoff:
+        day -= timedelta(days=1)
+    while day.weekday() >= 5 or day.isoformat() in HOLIDAYS.get("CN", {}):
+        day -= timedelta(days=1)
+    return day.isoformat()
+
+
 def _fresh_nav(nav, qdii, now):
     expected = _expected_close(now)
     # Ordinary domestic NAV is normally posted in the evening.
@@ -651,6 +669,7 @@ def valuations(holdings, *, get_quotes, http_get, db_path, now=None, special_est
         qdii = bool(holding.get("qdii") or str(holding.get("code")) in SPECIAL_ESTIMATES or
                     "跨境" in group.get("market", ""))
         intraday, confirmed, details, meta = None, None, None, None
+        etf = listed and _listed_etf(symbol)
         if listed:
             is_fund = _listed_fund(symbol)
             unit_nav, stale_unit_nav = (
@@ -676,7 +695,17 @@ def valuations(holdings, *, get_quotes, http_get, db_path, now=None, special_est
                 }
             if market:
                 intraday = {**market, "freshness": "realtime", "stale": _stale_stamp(market, stale_market, now)}
-            if is_fund:
+            if etf:
+                expected = _etf_day(now, CLOSE)
+                meta["expectedCloseDate"] = expected
+                meta["expectedMarketDate"] = _etf_day(now, time(9, 30))
+                if intraday and intraday["date"] != meta["expectedMarketDate"]:
+                    intraday = None
+                if close and close["date"] == expected:
+                    confirmed = {**close, "stale": stale_history}
+                else:
+                    meta["lastCloseDate"] = close["date"] if close else None
+            elif is_fund:
                 if unit_nav:
                     qdii = qdii or unit_nav.get("qdii", False)
                     freshness, lag = _fresh_nav(unit_nav, qdii, now)
@@ -684,7 +713,7 @@ def valuations(holdings, *, get_quotes, http_get, db_path, now=None, special_est
                                  "stale": stale_unit_nav or (lag and not qdii)}
             else:
                 confirmed = close
-            if not intraday and close:
+            if not intraday and close and (not etf or confirmed):
                 intraday = {**close, "previous": None, "fallback": True, "incomplete": True}
         else:
             code = str(holding.get("code"))
@@ -725,6 +754,14 @@ def valuations(holdings, *, get_quotes, http_get, db_path, now=None, special_est
                           if day < intraday["date"]), None)
             if prior and prior[1] == intraday["previous"]:
                 intraday = {**intraday, "previousDate": prior[0]}
+        if etf:
+            for point in (confirmed, intraday):
+                if point and not point.get("fallback"):
+                    prior_day = _etf_day(datetime.combine(date.fromisoformat(point["date"]), time.min, BJ), CLOSE)
+                    if point.get("previousDate") != prior_day:
+                        point.pop("previousDate", None)
+                        point["previous"] = None
+                        point["missingBaselineDate"] = prior_day
         result[key] = {"intraday": _quality(intraday), "confirmed": _quality(confirmed),
                        "confirmed_nav_date": confirmed["date"] if confirmed and confirmed["method"] == "nav" else None,
                        "etfMeta": meta, "qdii": qdii, "estimateDetails": details,
