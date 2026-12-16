@@ -181,6 +181,51 @@ class PortfolioMarketTests(unittest.TestCase):
         row = self.valuations([{**self.etf, "symbol": "sz160119"}])["listed"]
         self.assertEqual(row["confirmed"]["method"], "nav")
 
+    def test_rejected_and_stale_quotes_cannot_supply_premiums(self):
+        raw = self.quotes(["sh510330"])["sh510330"]
+        self.quotes = lambda symbols: {"sh510330": raw}
+        for stamp, status in (("2026-11-30 15:00:00", "fallback"), ("2026-12-01 09:30:00", "stale")):
+            raw.update(time=stamp, price=9)
+            row = self.valuations([self.etf])["listed"]
+            self.assertEqual(row["intraday"]["status"], status)
+            for field in ("premium", "navPremium", "iopv"):
+                self.assertIsNone(row["etfMeta"][field])
+
+    def test_no_open_flat_zero_turnover_is_not_a_comparable_trade(self):
+        from portfolio_ledger import Ledger
+        from portfolio_snapshot import summarize
+
+        ledger = Ledger(self.db)
+        for code in ("510330", "510300"):
+            asset = dict(id=code, account="primary", channel="场内", code=code)
+            ledger.mutate("transactions", dict(asset=asset, date="2026-11-25", shares=100,
+                                               price=3, fee=0, side="buy"))
+        data = ledger._capture()
+        holdings = ledger._snapshot(data, now=self.now, cutoff=self.now.date())["holdings"]
+        batch = self.quotes(["sh510330", "sh510300"])
+        raw = batch["sh510330"]
+        raw.pop("open")
+        raw.update(price=4.2, volume=0, amount=0)
+        self.quotes = lambda symbols: batch
+        values = self.valuations(holdings)
+        single = [h for h in holdings if h["id"] == "510330"]
+        summary = summarize(ledger, single, data, values)["intraday"]
+        self.assertEqual(summary["periodComparable"], 0)
+        self.assertIsNone(summary["periodPnl"])
+        self.assertEqual(summary["coverage"]["fallbackIds"], ["510330"])
+        self.assertIsNone(values["510330"]["etfMeta"]["premium"])
+        mixed = summarize(ledger, holdings, data, values)["intraday"]
+        self.assertEqual((mixed["marketValue"], mixed["periodComparable"], mixed["periodPnl"]), (860, 1, 20))
+        self.quotes = lambda symbols: {}
+        self.assertTrue(self.valuations(single)["510330"]["intraday"]["fallback"])
+        self.quotes = lambda symbols: batch
+        for volume, amount in ((100, 420), (None, None), (None, 0), (0, None)):
+            raw.update(volume=volume, amount=amount)
+            values = self.valuations(single)
+            summary = summarize(ledger, single, data, values)["intraday"]
+            self.assertEqual((summary["periodComparable"], summary["periodPnl"]), (1, 0))
+            self.assertAlmostEqual(values["510330"]["etfMeta"]["premium"], (4.2 / 4.35 - 1) * 100)
+
     def test_cache_cannot_promote_incomplete_bar_at_close(self):
         self.market_quote = False
         self.now = self.now.replace(hour=14, minute=59, second=55)

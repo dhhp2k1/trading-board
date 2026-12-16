@@ -415,6 +415,9 @@ def _market_quote(raw, now):
         iopv = None
     bid, ask = positive(raw.get("bid")), positive(raw.get("ask"))
     amount = number(raw.get("amount"))
+    # Preserve explicit no-trade evidence with the cached tick. Missing fields are unknown.
+    no_trade = ("open" not in raw and price == previous and amount == 0
+                and number(raw.get("volume")) == 0)
     spread = 20000 * (ask - bid) / (ask + bid) if bid and ask and ask >= bid else None
     return _quote(price, previous, stamp.date().isoformat(), stamp.isoformat(sep=" "),
                   raw.get("source") or "未知来源", "market",
@@ -422,7 +425,7 @@ def _market_quote(raw, now):
                   stale=bool(raw.get("stale") or raw.get("error")), reason=raw.get("reason"),
                   iopv=iopv, valuationTime=valued.isoformat(sep=" ") if iopv else None,
                   iopvSource=iopv_source if iopv else None, bid=bid, ask=ask,
-                  amount=amount if amount is not None and amount >= 0 else None, spreadBps=spread)
+                  noTrade=no_trade, amount=amount if amount is not None and amount >= 0 else None, spreadBps=spread)
 
 
 def _completed(rows, now):
@@ -675,10 +678,16 @@ def valuations(holdings, *, get_quotes, http_get, db_path, now=None, special_est
             unit_nav, stale_unit_nav = (
                 resolve("nav", symbol[2:]) if is_fund else (None, True)
             )
+            if etf:
+                expected_market = _etf_day(now, time(9, 30))
+                if market and (market["date"] != expected_market or market.get("noTrade")):
+                    market = None
             quote_fields = market or {}
+            if etf and market and (_stale_stamp(market, stale_market, now) or market.get("delayed")):
+                quote_fields = {}
             iopv = quote_fields.get("iopv")
             nav_premium = ((market["price"] / unit_nav["price"] - 1) * 100
-                           if market and unit_nav and unit_nav["date"] <= market["date"] else None)
+                           if quote_fields and unit_nav and unit_nav["date"] <= market["date"] else None)
             if is_fund:
                 meta = {
                     "iopv": iopv, "valuationTime": quote_fields.get("valuationTime"),
@@ -698,9 +707,7 @@ def valuations(holdings, *, get_quotes, http_get, db_path, now=None, special_est
             if etf:
                 expected = _etf_day(now, CLOSE)
                 meta["expectedCloseDate"] = expected
-                meta["expectedMarketDate"] = _etf_day(now, time(9, 30))
-                if intraday and intraday["date"] != meta["expectedMarketDate"]:
-                    intraday = None
+                meta["expectedMarketDate"] = expected_market
                 if close and close["date"] == expected:
                     confirmed = {**close, "stale": stale_history}
                 else:

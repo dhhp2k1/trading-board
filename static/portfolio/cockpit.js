@@ -284,6 +284,12 @@ const unavailableReasons = {
   noExposure: '期内无持仓', delayed: '延时报价', stale: '数据滞后', fallback: '使用回退价'
 };
 
+function supportsPremium(point, meta) {
+  return point?.method === 'market' && !point.fallback && !point.stale && !point.delayed
+    && !['stale', 'delayed', 'missing', 'fallback'].includes(point.status)
+    && (!meta?.expectedMarketDate || point.date === meta.expectedMarketDate);
+}
+
 function snapshotQuote(point, record) {
   const status = !point ? 'missing' : point.status;
   const time = Number.isFinite(point?.asOf) ? new Date(point.asOf).toLocaleString('zh-CN', {
@@ -294,7 +300,7 @@ function snapshotQuote(point, record) {
     ? statusNames[status] : point?.periodReason === 'ledgerDiscontinuity' ? '不可比' : '';
   const label = point?.session === 'break' && status === 'closed' ? '午休' : statusNames[status];
   const reason = unavailableReasons[point?.periodReason];
-  const premium = state.valuationBasis === 'intraday' && point?.method === 'market' ? record?.etfMeta?.premium : null;
+  const premium = state.valuationBasis === 'intraday' && supportsPremium(point, record?.etfMeta) ? record?.etfMeta?.premium : null;
   return {
     price: point?.price ?? null, premium: Number.isFinite(premium) ? premium : null,
     asOf: point?.asOf ?? null, status, warning, label,
@@ -1004,14 +1010,14 @@ function renderValuationDetail(h, m) {
   if (etf) {
     const iopvProvenance = [etf.source, etf.valuationTime].filter(Boolean).map(escapeHtml).join(' · ');
     const navProvenance = [etf.unitNavSource, etf.unitNavDate].filter(Boolean).map(escapeHtml).join(' · ');
-    const marketDate = !marketQuote?.fallback && marketQuote?.method === 'market' ? marketQuote.date : null;
+    const marketDate = supportsPremium(marketQuote, etf) ? marketQuote.date : null;
     const crossDatePremium = Number.isFinite(etf.navPremium) && marketDate && marketDate !== etf.unitNavDate;
     extra = `<div class="p-3 rounded-lg subtle-bg space-y-2">
       <div class="font-semibold">场内基金${etf.index ? ' · ' + escapeHtml(etf.index) : ''}</div>
-      <div>IOPV ${numbers(etf.iopv)} · 折溢价 ${numbers(etf.premium, '%')} · 买卖价差 ${numbers(etf.spreadBps, ' bp')}</div>
+      <div>IOPV ${numbers(etf.iopv)} · 折溢价 ${numbers(marketDate ? etf.premium : null, '%')} · 买卖价差 ${numbers(etf.spreadBps, ' bp')}</div>
       ${iopvProvenance ? `<div class="text-faint">IOPV 来源与时间 ${iopvProvenance}</div>` : ''}
       <div>单位净值 ${numbers(etf.unitNav)} · ${navProvenance || '—'}</div>
-      <div>净值折溢价 ${numbers(etf.navPremium, '%')}${crossDatePremium ? ' · 市场价日期 ' + escapeHtml(marketDate) : ''}</div>
+      <div>净值折溢价 ${numbers(marketDate ? etf.navPremium : null, '%')}${crossDatePremium ? ' · 市场价日期 ' + escapeHtml(marketDate) : ''}</div>
     </div>`;
   }
   if (details) {

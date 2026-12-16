@@ -634,7 +634,7 @@ test('listed fund details distinguish NAV dates, IOPV times and cross-date marke
       confirmed_nav_date: null,
       intraday: { price: 1.24, date: '2026-12-01', method: 'market' },
       etfMeta: {
-        iopv: 1.23, source: '腾讯 IOPV', valuationTime: '2026-12-01 09:59:00+08:00',
+        iopv: 1.23, premium: 0.81, source: '腾讯 IOPV', valuationTime: '2026-12-01 09:59:00+08:00',
         unitNav: 1.2, unitNavSource: '天天基金单位净值', unitNavDate: '2026-11-30', navPremium: 3.33
       }
     };
@@ -643,18 +643,21 @@ test('listed fund details distinguish NAV dates, IOPV times and cross-date marke
   assert.match(detail, /确认收盘价日期 2026-11-30/);
   assert.match(detail, /单位净值 1\.2 · 天天基金单位净值 · 2026-11-30/);
   assert.match(detail, /IOPV 来源与时间 腾讯 IOPV · 2026-12-01 09:59:00\+08:00/);
+  assert.match(detail, /IOPV 1\.23 · 折溢价 0\.81%/);
   assert.match(detail, /净值折溢价 3\.33% · 市场价日期 2026-12-01/);
 
   const fallback = run(`
     state.valuationBasis = 'intraday';
     state.valuations.fund = {
       intraday: { price: 1.24, date: '2026-11-30', method: 'close', fallback: true },
-      confirmed: null, etfMeta: { expectedCloseDate: '2026-12-01' }
+      confirmed: null, etfMeta: { expectedCloseDate: '2026-12-01', premium: 106.90, navPremium: 650 }
     };
     renderValuationDetail(holding, getHoldingMetrics(holding));
   `);
   assert.match(fallback, /确认收盘价 · 回退 · 2026-11-30/);
   assert.match(fallback, /场内行情缺失/);
+  assert.match(fallback, /折溢价 —/);
+  assert.doesNotMatch(fallback, /106\.9|650%/);
   assert.match(fallback, /缺少收盘价 2026-12-01/);
   assert.match(fallback, /暂无有日期的单位净值/);
 
