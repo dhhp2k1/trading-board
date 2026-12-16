@@ -37,6 +37,19 @@ class ExposureTests(unittest.TestCase):
         self.assertEqual(result["reports"]["021778"]["stocks"][0]["pct"], 90.61)
         self.assertEqual(result["products"], {"000218":"gold","003376":"bond"})
 
+    def test_index_snapshots_and_unavailable_sources(self):
+        from datetime import date
+        today = date(2026, 12, 16)
+        for key, n in [("000300", 300), ("000905", 500), ("000852", 1000), ("000016", 50), ("000688", 50)]:
+            r = exposure.fetch("index:" + key, None, today)
+            self.assertEqual(len(r["stocks"]), n)
+        self.assertIsNone(exposure.index_rows([["2026-09-30", "000905", "600000", "A", 10]], "000300", today))
+        hs = [dict(id="a", code="510310", shares=1, channel="场外")]
+        with patch.object(exposure, "_CACHE", {}), patch.object(exposure, "fetch", side_effect=OSError):
+            result = exposure.reports(dict(revision=1, holdings=hs), None, today)
+        self.assertEqual(result["tracking"]["510310"]["index"], "000300")
+        self.assertIsNone(result["reports"]["index:000300"])
+
     def test_bonds_distinct_even_if_truncated_name_matches(self):
         html = '债券名称</th>' + ''.join(
             f'<tr><td>24国开</td><td>10%</td><td newcode="ZQ_{c}"></td></tr>'

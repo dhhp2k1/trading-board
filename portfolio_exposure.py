@@ -88,6 +88,12 @@ SHARE_GROUPS = (
 )
 PRIMARY = {c: members[0] for members in SHARE_GROUPS for c in members}
 FUND_NAMES = {
+    "华夏上证50交易型开放式指数证券投资基金": "510050",
+    "南方中证500交易型开放式指数证券投资基金": "510500",
+    "易方达创业板交易型开放式指数证券投资基金": "159915",
+    "华夏沪深300交易型开放式指数证券投资基金": "510330",
+    "易方达沪深300交易型开放式指数发起式证券投资基金": "510310",
+    "华夏恒生科技交易型开放式指数证券投资基金(QDII)": "513180",
     "华泰柏瑞纳斯达克100交易型开放式指数证券投资基金(QDII)": "513110",
     "景顺长城纳斯达克科技市值加权交易型开放式指数证券投资基金(QDII)": "159509",
     "ISHARESGLOBALHEALTHCAREETF": "IXJ",
@@ -165,7 +171,79 @@ def bond_report(text, today):
         return dict(date=stamp[0], bonds=list(rows.values()), source="天天基金前五大债券")
 
 
+# Independent of valuation proxies. First ticker is the same-index ETF fallback.
+TRACKING = {}
+for line in """
+000300 沪深300 510300 510310 510330 159919 510350 000051 005658 022983 110020
+000905 中证500 510500 510510 159922 160119
+000852 中证1000 512100 159845 159633 560010
+000016 上证50 510050 510100 001051
+000688 科创50 588000 588080 588050 588090
+- 创业板指 159915 110026
+- 恒生科技指数 513180 513130 013402 013403
+- 纳斯达克科技市值加权指数 159509 017091 017093 019118
+- 中证海外中国互联网50 513050 006327 006328
+- 纳斯达克100 QQQ 513100 513110 159941 159632 040046 270042 019524 016452 019172 539001 QQQM
+- 标普500 SPY 513500 159612 050025 IVV VOO
+- 标普生物科技精选行业指数 XBI 159502
+""".strip().splitlines():
+    idx, name, *members = line.split()
+    for member in members:
+        TRACKING[member] = dict(name=name, index=idx if idx != "-" else "", etf=members[0])
+for member in ("000051 005658 022983 110020 160119 001051 110026 013402 013403 017091 "
+               "006327 006328 040046 270042 019524 050025").split():
+    TRACKING[member]["feeder"] = True
+for member, first in PRIMARY.items():
+    if first in TRACKING:
+        TRACKING[member] = TRACKING[first]
+
+
+@lru_cache(maxsize=1)
+def tracking_map():
+    from etf_peers import catalog
+    result = dict(TRACKING)
+    for symbol, group in catalog()[0].items():
+        spec = TRACKING.get(symbol[2:])
+        if spec and group["key"] in {"000300", "000905", "000852", "000016", "000688",
+                                      "399006", "HSTECH", "NDX", "SPX"}:
+            for peer in group["funds"]:
+                result.setdefault(peer[2:], spec)
+    return result
+
+
+def sources(keys):
+    result = set()
+    for key in keys:
+        if key in tracking_map():
+            spec = tracking_map()[key]
+            result.add(spec["etf"])
+            if spec["index"]:
+                result.add("index:" + spec["index"])
+    return result
+
+
+def index_rows(rows, code, today):
+    stocks, days, seen = [], set(), set()
+    for row in rows:
+        day, idx, ticker, name, weight = row
+        stamp = date.fromisoformat(day)
+        symbol = ticker
+        pct = float(weight)
+        if (idx != code or stamp > today or
+                not re.fullmatch("[0-9]{6}", symbol) or symbol in seen or not 0 <= pct <= 100):
+            return None
+        seen.add(symbol)
+        days.add(stamp)
+        if pct:
+            stocks.append(dict(code=symbol, name=str(name), pct=pct, industry=industries()[1].get(symbol)))
+    if len(days) == 1 and stocks and sum(x["pct"] for x in stocks) <= 100.01:
+        return dict(date=days.pop().isoformat(), stocks=stocks, source="中证指数 " + code)
+
+
 def fetch(code, get, today):
+    if code.startswith("index:"):
+        doc = json.loads(Path(__file__).with_name("index_weights.json").read_text("utf-8"))[code[6:]]
+        return index_rows(doc, code[6:], today)
     if code.startswith("bond:"):
         return bond_report(get("https://fund.eastmoney.com/" + code[5:] + ".html", timeout=4), today)
     if code.startswith("names:"):
@@ -207,8 +285,8 @@ def reports(snapshot, get, today, extra=()):
         code = symbol[2:] if h["channel"] == "场内" else h["code"]
         if re.fullmatch("[0-9]{6}", code):
             funds[h["id"]] = code
-            if h.get("qdii") or PRIMARY.get(code, code) in ("050025", "040046", "270042", "017091", "019524", "000369") or re.search(
-                    "QDII|FOF|纳斯达克|纳指|标普|海外", h.get("name", ""), re.I):
+            if TRACKING.get(code, {}).get("feeder") or h.get("qdii") or code == "000369" or re.search(
+                    "联接|QDII|FOF|纳斯达克|纳指|标普|海外", h.get("name", ""), re.I):
                 offshore.add("fund:" + PRIMARY.get(code, code))
     direct = {h["id"]: industries()[1].get(str(h.get("code", ""))[-6:]) for h in snapshot["holdings"]
               if h["id"] not in funds and h["channel"] == "场内"}
@@ -243,6 +321,7 @@ def reports(snapshot, get, today, extra=()):
         codes.update(("QQQ", "SPY", "metadata"))
         codes.update(offshore)
     codes.update("bond:" + code for code, kind in products.items() if kind == "bond")
+    codes.update(sources(codes))
     deadline = monotonic() + 9
     reports_by_code = load_codes(codes, get, today, deadline)
     bonds = {code: reports_by_code.pop("bond:" + code, None) for code, kind in products.items() if kind == "bond"}
@@ -271,6 +350,7 @@ def reports(snapshot, get, today, extra=()):
         if first != code and shared:
             reports_by_code[code] = {**shared, "source": "同组合 " + first + " · " + shared.get("source", "披露")}
     children = {c for c in children if re.fullmatch("[0-9]{6}", c) or c == "IXJ"}
+    children.update(sources(children))
     metadata = dict(reports_by_code.pop("metadata", None) or {})
     tickers = sorted({r["code"] for k in ("QQQ", "SPY", "IXJ", "XBI")
                       for r in (reports_by_code.get(k) or {}).get("stocks", [])
@@ -283,6 +363,7 @@ def reports(snapshot, get, today, extra=()):
         else:
             reports_by_code[key] = result
     return {"revision": snapshot["revision"], "funds": funds, "reports": reports_by_code, "metadata": metadata,
+            "tracking": {k: v for k, v in tracking_map().items() if k in codes or k in children or k in ("QQQM", "VOO", "IVV")},
             "industryDate": industries()[0], "direct": direct, "targets": targets,
             "portfolios": {c: PRIMARY.get(c, c) for c in requested}, "products": products, "bonds": bonds}
 
@@ -290,7 +371,7 @@ def reports(snapshot, get, today, extra=()):
 def load_codes(codes, get, today, deadline):
     jobs = {}
     with _LOCK:
-        for code in sorted(codes, key=lambda c: (c not in ("QQQ", "SPY", "metadata"), c)):
+        for code in sorted(codes, key=lambda c: (not c.startswith("index:"), c not in ("QQQ", "SPY", "metadata"), c)):
             expires, job = _CACHE.get(code, (0, None))
             if expires <= monotonic():
                 job = _POOL.submit(fetch, code, get, today)

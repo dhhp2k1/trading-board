@@ -72,15 +72,10 @@ const portfolioExposure = (() => {
         metadata[raw] || names[raw] || raw==='GOOGL' ? 'USD' : null) };
   }
 
-  function indexOfHolding(h, target) {
-    if (h.code==='159502') return 'XBI';
-    if (h.code==='000369') return 'IXJ';
-    const ref = [h.code, target, String(h.referenceSymbol || '').replace(/^(sh|sz)/,'')];
-    const desc = [h.underlying,h.underlyingId,h.name].join(' ').replace(/\s/g,'').toUpperCase();
-    if (/等权|增强|杠杆|反向|低波|备兑|红利|成长|价值|精选|科技|ESG/.test(desc)) return null;
-    if (ref.some(k=>['513100','513110','159941','159632','040046','014978','270042','QQQ','QQQM'].includes(k)) || /纳斯达克100|纳指100|NASDAQ100/.test(desc)) return 'QQQ';
-    if (ref.some(k=>['513500','159612','050025','006075','018738','SPY','IVV','VOO'].includes(k)) || /标普500|S&P500/.test(desc)) return 'SPY';
-    return null;
+  function usable(report) {
+    const rows=report?.stocks;
+    return report?.date && rows?.length && rows.every(x=>x.code && !x.fund && Number.isFinite(x.pct) && x.pct>0)
+      && new Set(rows.map(x=>x.code)).size===rows.length && rows.reduce((n,x)=>n+x.pct,0)<=100.01;
   }
 
   // One parent, one report date. Replaces rather than adds to that parent's online disclosure.
@@ -104,8 +99,8 @@ const portfolioExposure = (() => {
   }
 
   function calculate(positions, data, options={}) {
-    const {funds,reports,metadata={},targets={},direct={}} = data;
-    const {links={},proxy=false,group='company'} = options;
+    const {funds,reports,metadata={},tracking={},direct={}} = data;
+    const {links={},proxy=true,group='company'} = options;
     const groups = new Map(), roots=[], vectors=new Map(), companies=new Map();
     let base=0, actual=0, estimate=0, missing=0;
     const highlights={NVDA:0,'美国':0,'信息技术':0},productValues={gold:0,bond:0};
@@ -142,21 +137,43 @@ const portfolioExposure = (() => {
       let visits=0;
       function walk(ticker, amount, path, visited, estimated) {
         if (visited.includes(ticker) || visited.length>=8 || ++visits>2000) { root.issues.add('循环或层数超限'); return; }
-        const r=links[ticker] || reports[ticker];
+        let r=links[ticker] || reports[ticker];
+        const spec=tracking[ticker];
+        const parent=links[ticker] || r?.stocks?.some(x=>x.fund);
+        const feeder=spec?.feeder || !visited.length && /联接|连接/.test(h.name||'');
+        if (proxy && !visited.length && !spec && (h.qdii || /指数|ETF|联接|纳指|标普/i.test(h.name||'')))
+          root.issues.add(ticker+' 未确认跟踪指数，按披露');
+        if (proxy && !parent && spec) {
+          const key='index:'+spec.index;
+          const source=spec.index && usable(reports[key]) ? key :
+            spec.etf!==ticker && usable(reports[spec.etf]) ? spec.etf : null;
+          if (feeder) root.issues.add('缺联接比例，按披露');
+          else if (source) {
+            const kind=source===key?'指数权重':'同指数ETF代理';
+            const scale=!visited.length && Number.isFinite(h.exposure) && h.exposure>=0 && h.exposure<=1 ? h.exposure : 1;
+            const note=ticker+' '+spec.name+' '+kind+'估算 '+source.replace('index:','')+' × '+(scale*100).toFixed(2)+'%';
+            amount*=scale;
+            path=[...path,note];
+            estimated=true;
+            r=reports[source];
+            root.dates.add(note+' '+(r.source||'ETF披露')+' '+r.date);
+            if (scale<1) root.issues.add('未跟踪部分');
+            if (source!==key) root.issues.add('缺指数权重，使用ETF披露');
+            ticker=source;
+          } else root.issues.add(spec.name+' 缺指数权重，按披露');
+        } else if (proxy && !spec && !parent && visited.length) {
+          root.issues.add(ticker+' 未确认跟踪指数，按披露');
+        }
         if (!r?.stocks?.length) { root.issues.add(ticker+' 缺披露'); return; }
         const sum=r.stocks.reduce((n,x)=>n+x.pct,0);
         if (sum>100.01 || r.stocks.some(x=>!(x.pct>0 && Number.isFinite(x.pct)))) { root.issues.add('权重异常'); return; }
-        root.dates.add(ticker+' '+r.date);
-        if (sum<99.995) root.issues.add('未披露或非股票');
+        if (!estimated) root.dates.add(ticker+' '+r.date+' '+(r.source||'披露'));
+        if (sum<99.999999) root.issues.add(estimated?'估算未覆盖':'未披露或非股票');
         for (const row of r.stocks) {
           const part=amount*row.pct/Math.max(100,sum);
-          const next=[...path,ticker+' '+r.date+' '+(r.source||'披露')+' × '+row.pct+'%'];
+          const next=[...path,ticker.replace('index:','')+' '+r.date+' '+(r.source||'披露')+' × '+row.pct+'%'];
           if (row.fund || ['SPY','QQQ','QQQM','IVV','VOO'].includes(row.code)) {
-            const replacement=indexOfHolding({code:row.code,name:row.name});
-            if (proxy && replacement && replacement!==row.code && reports[replacement] &&
-                !links[row.code] && !reports[row.code]?.stocks.some(x=>x.fund)) {
-              walk(replacement,part,[...next,row.code+' 指数代理'],[...visited,ticker],true);
-            } else walk(row.code,part,next,[...visited,ticker],estimated);
+            walk(row.code,part,next,[...visited,ticker],estimated);
           }
           else if (/(?:^|[^a-z])ETF(?![a-z])|交易型开放式|交易所交易基金/i.test(row.name||'')) root.issues.add('待匹配子基金');
           else add(row,part,next,estimated,ticker);
@@ -165,15 +182,7 @@ const portfolioExposure = (() => {
       if (Object.hasOwn(direct,h.id)) {
         add({code,name:h.name,industry:direct[h.id]},value,['直接持有'],false);
       } else {
-        const target=targets[code] || String(h.referenceSymbol||'').replace(/^(sh|sz)/,'');
-        const index=indexOfHolding(h,target);
-        const substitute=proxy && !links[code] && (index==='IXJ' || !reports[code]?.stocks.some(x=>x.fund)) &&
-          (reports[index] ? index : reports[target] ? target : null);
-        if (substitute && substitute!==code) {
-          const scale=Number.isFinite(h.exposure) && h.exposure>=0 && h.exposure<=1 ? h.exposure : 1;
-          walk(substitute,value*scale,[code+(substitute==='IXJ'?' 医疗限权指数近似':'')+' 代理比例 '+(scale*100).toFixed(2)+'%'],[],true);
-          if (scale<1) root.issues.add('未代理部分');
-        } else walk(code,value,[],[],false);
+        walk(code,value,[],[],false);
         if (weights.size) {
           const portfolio=data.portfolios?.[code]||code;
           const vector=vectors.get(portfolio) || {code:portfolio,name:h.name,total:0,weights:new Map()};
@@ -197,6 +206,6 @@ const portfolioExposure = (() => {
     return {base,actual,estimate,missing,highlights,unknown,productValues,roots,top,
       overlap:overlap.sort((a,b)=>b.ratio-a.ratio),groups:[...groups.values()].sort((a,b)=>b.amount-a.amount)};
   }
-  return {calculate,parseLinks,indexOfHolding,security};
+  return {calculate,parseLinks,security};
 })();
 if(typeof module!=='undefined') module.exports=portfolioExposure;

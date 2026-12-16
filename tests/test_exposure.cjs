@@ -1,9 +1,11 @@
 const test=require('node:test');
 const assert=require('node:assert/strict');
-const {calculate,parseLinks,indexOfHolding}=require('../static/portfolio/exposure.js');
+const {calculate,parseLinks}=require('../static/portfolio/exposure.js');
+const ndx={name:'纳斯达克100',etf:'QQQ'};
+const tracking={'159941':ndx,'159632':ndx,'040046':ndx};
 const day='2026-09-30';
 test('Netflix is an equity while unrecognized ETF products remain unresolved',()=>{
- const data={funds:{a:'021778'},reports:{
+ const data={tracking,funds:{a:'021778'},reports:{
    '021778':{date:day,stocks:[{code:'159941',fund:true,pct:90.61}]},
    QQQ:{date:day,stocks:[{code:'NFLX',name:'Netflix Inc',pct:2},
      {code:'OTHER',name:'Other ETF',pct:1},{code:'123456',name:'海外ETF联接',pct:1}]}}};
@@ -61,18 +63,17 @@ test('two ETF layers multiply disclosed NAV weights, cyclic, missing and invalid
 });
 test('proxy replaces disclosure for the matched holding only, date and exposure trace stay intact',()=>{
  const p={...positions[0],exposure:0.9};
- const r=calculate([p],input,{proxy:true});
+ const r=calculate([p],{...input,tracking:{'000001':ndx}});
  assert.equal(r.estimate,162);assert.equal(r.actual,0);
  assert.match(r.groups[0].parts[0].path.join('/'),/QQQ 2026-09-30/);
- assert.equal(indexOfHolding({name:'纳斯达克100等权'}),null);
- assert.equal(indexOfHolding({name:'标普500ETF联接'}),'SPY');
+ assert.equal(calculate([{...p,referenceSymbol:'sz159941',name:'纳斯达克100等权'}],{...input,tracking}).estimate,0);
 });
 test('a disclosed feeder retains its actual weight when only its target is proxied',()=>{
  const reports={...input.reports,'040046':report([{code:'159632',pct:90.01,fund:true}]),
    '159632':report([{code:'NVDA',pct:7.72}])};
- const data={funds:{a:'040046'},reports};
+ const data={tracking,funds:{a:'040046'},reports};
  const h={...positions[0],code:'040046',value:10000};
- const d=calculate([h],data), p=calculate([h],data,{proxy:true});
+ const d=calculate([h],data,{proxy:false}), p=calculate([h],data,{proxy:true});
  assert.ok(Math.abs(d.highlights.NVDA-694.8772)<1e-6);
  assert.ok(Math.abs(p.highlights.NVDA-900.1)<1e-6);
  assert.equal(p.actual,0);
@@ -87,4 +88,34 @@ test('HK and US lines merge by issuer, never by currency; missing price excluded
  assert.equal(run('currency').groups.length,3);
  assert.equal(run('industry').unknown,700);
  assert.equal(run('industry').missing,1);
+});
+
+test('default index first, partial coverage, failed source fallback and pure disclosure',()=>{
+ const h={id:'a',code:'510310',shares:1,value:1000};
+ const data={funds:{a:h.code},tracking:{[h.code]:{name:'沪深300',index:'000300',etf:'510300'}},
+   reports:{'index:000300':report([{code:'600000',pct:30}]),'510300':report([{code:'600001',pct:20}]),
+     '510310':report([{code:'600002',pct:10}])}};
+ const run=options=>calculate([h],data,options);
+ assert.deepEqual([run().actual,run().estimate,run().unknown],[0,300,700]);
+ assert.equal(run({proxy:false}).actual,100);
+ data.reports['index:000300']=null;
+ assert.equal(run().estimate,200);
+ data.reports['510300']=report([{code:'600001',pct:120}]);
+ assert.equal(run().actual,100);
+ delete data.reports['510310'];
+ assert.equal(run().unknown,1000);
+});
+test('two parent weights and two overseas share classes reconcile',()=>{
+ const links=parseLinks('000001 000010 80 2026-09-30\n000010 159941 50 2026-09-30',day);
+ const data={...input,tracking,reports:{...input.reports,QQQ:report([{code:'GOOG',pct:10},{code:'GOOGL',pct:5}])}};
+ const r=calculate([positions[0]],data,{links});
+ assert.deepEqual([r.groups.length,r.actual,r.estimate,r.unknown],[1,0,60,940]);
+ assert.match(r.groups[0].parts[0].path.join('/'),/80%.*50%.*纳斯达克100.*QQQ/);
+});
+
+test('a feeder with a truncated name cannot borrow the whole ETF weight',()=>{
+ const data={...input,tracking:{'000001':{...ndx,feeder:true}}};
+ const r=calculate([positions[0]],data);
+ assert.deepEqual([r.actual,r.estimate,r.unknown],[400,0,600]);
+ assert.ok(r.roots[0].issues.has('缺联接比例，按披露'));
 });

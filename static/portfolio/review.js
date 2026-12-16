@@ -57,7 +57,7 @@
     return html + '<p>起点收盘后至终点收盘，场内用不复权收盘价，场外用单位净值。仅限本地已有报价，不含分红、拆分调整或现金利息。只读模拟。</p>';
   }
 
-  let proxy = false, links = {}, draft = '', focus = '', visibleGroups = [];
+  let proxy = true, links = {}, draft = '', focus = '', visibleGroups = [];
   function exposureBreakdown(item) {
     const bySource=new Map();
     for(const part of item.parts) {
@@ -70,10 +70,10 @@
       label(x.h),fmtMoney(x.amount-x.estimate),fmtMoney(x.estimate),fmtMoney(x.amount),
       (100*x.amount/item.amount).toFixed(2)+'%']);
     const parts=item.parts.slice().sort((a,b)=>b.amount-a.amount).map(p=>[label(p.h),
-      esc(p.s.name)+'<small>'+esc(p.code)+'</small>',esc(p.path.join(' → ')),p.estimated?'代理':'披露/直持',fmtMoney(p.amount)]);
+      esc(p.s.name)+'<small>'+esc(p.code)+'</small>',esc(p.path.join(' → ')),p.estimated?'估算':'披露/直持',fmtMoney(p.amount)]);
     const detail=table(['来源持仓','底层证券','报告日与逐层权重','依据','折算金额'],parts);
     return item.parts.length===bySource.size && item.parts.length<=10 ? detail :
-      table(['来源持仓','披露与直持','代理估算','合计','贡献占比'],totals)+
+      table(['来源持仓','披露与直持','指数估算','合计','贡献占比'],totals)+
       '<details><summary>展开逐层权重 · '+parts.length+' 条</summary>'+detail+'</details>';
   }
   body.addEventListener('toggle', e=>{
@@ -104,7 +104,8 @@
       (highlights[key]>0 ? fmtMoney(highlights[key]) : '未识别')+'</strong></button>';
     const sources = roots.map(r=>[label(r.h),esc(r.h.channel),Number.isFinite(r.value)?fmtMoney(r.value)+
       '<small>'+esc(r.h.day)+(r.h.stale?' · 滞后':'')+'</small>':'缺确认价格',
-      esc([...r.dates].join(' / ')||'—'),fmtMoney(r.known),esc([...r.issues].join('、')||'—')]);
+      esc([...r.dates].join(' / ')||'—'),fmtMoney(r.known),
+      Number.isFinite(r.value) && !exposure.products?.[r.code]?fmtMoney(Math.max(0,r.value-r.known)):'—',esc([...r.issues].join('、')||'—')]);
     visibleGroups=groups;
     const rows = groups.map((item,i)=>{
       const key=group==='company' && item.name!==item.key ? ' · '+esc(item.key) : '';
@@ -115,21 +116,21 @@
     });
     return '<div class="rv-tools">'+Object.entries(dimensions).map(([k,v])=>
       '<button data-group="'+k+'" aria-pressed="'+(group===k)+'">'+v+'</button>').join('')+
-      '<button data-action="proxy" aria-pressed="'+proxy+'">'+(proxy?'已启用指数代理':'启用指数代理')+
-      '</button><button data-action="reload">重试缺失披露</button></div>'+
+      '<button data-action="proxy" aria-pressed="'+proxy+'">'+(proxy?'指数估算 · 切至纯披露':'纯披露 · 切至指数估算')+
+      '</button><button data-action="reload">重试缺失数据</button></div>'+
       '<section class="px-featured">'+featured('company','NVDA','英伟达')+featured('country','美国','美国')+
         featured('industry','信息技术','信息技术')+'</section>'+
-      cards([['可计价持仓',fmtMoney(base)],['披露与直持',fmtMoney(actual)],['代理估算',fmtMoney(estimate)],
+      cards([['可计价持仓',fmtMoney(base)],['披露与直持',fmtMoney(actual)],['指数估算',fmtMoney(estimate)],
         ['其他未识别 · '+dimensions[group],fmtMoney(unknown)],['前十家公司占比',pct(top)]])+
       (products.length?'<details><summary>黄金产品 '+fmtMoney(productValues.gold)+' · 债券产品 '+fmtMoney(productValues.bond)+
         ' · 查看明细</summary><p>按产品市值单列，未计入股票穿透或其他未识别。产品市值不等于纯黄金或纯债敞口。前五大债券按报告净值比例折算，不重复计入。</p>'+
         table(['持仓','类别','确认市值','债券披露与折算金额'],products)+'</details>':'')+
       '<p>按人民币确认市值折算，缺价 '+missing+' 项未计入。持仓报告与估值日可能不同，未知不等于零。'+
-      (proxy?'整只代理按跟踪比例（未设置按 100%）替换原成分。生物科技使用 XBI，全球医疗使用限权指数 ETF IXJ 近似估算。联接产品保留已披露目标权重。':'默认按已披露持仓和直持折算。启用代理可对照指数跟踪情景。')+'</p>'+
+      (proxy?'优先使用指数权重，其次使用同指数 ETF 披露估算。联接逐层按披露比例折算，直接跟踪按设置比例（默认 100%）。缺口不放大。':'仅计入披露与直持。')+'</p>'+
       '<div class="rv-tools"><input type="search" id="px-search" placeholder="筛选当前维度或代码" aria-label="筛选穿透结果"></div>'+
       '<details><summary>来源与缺口 · '+roots.length+' 项</summary>'+
-        table(['持仓','渠道','确认市值','报告截止日','本维度已识别','缺口原因'],sources)+
-        '<p>天天基金、基谱、QDII Lens 及手录报告按净值权重逐层相乘。QQQ / SPY 代理纳斯达克100 / 标普500。XBI 代理标普生物科技精选行业指数，IXJ 跟踪的医疗指数有权重上限。ETF 成分来自 Invesco、State Street 与 iShares。中文名含腾讯行情名称与本地译名，行业及总部参考公开标普成分分类和本地映射，境内行业快照 '+esc(exposure.industryDate)+
+        table(['持仓','渠道','确认市值','来源与权重日','本维度已识别','未识别金额','缺口原因'],sources)+
+        '<p>天天基金、基谱、QDII Lens 及手录报告按净值权重逐层相乘。指数权重来自中证指数。ETF 成分来自 Invesco、State Street 与 iShares。中文名含腾讯行情名称与本地译名，行业及总部参考公开标普成分分类和本地映射，境内行业快照 '+esc(exposure.industryDate)+
         '。地区按公司总部或已知归属，币种按证券交易币种，不代表对冲后敞口。行业分类体系存在差异。</p></details>'+
       '<details><summary>跨基金重合度 · '+overlap.length+' 对</summary><p>逐家公司取两只基金已识别权重的较小值后相加。缺失部分不放大，同代码跨账户及已核实的同组合份额合并。</p>'+
       (overlap.length?table(['基金 A','基金 B','共同公司','权重重合'],overlap.map(x=>[label(x.a),label(x.b),x.count,(100*x.ratio).toFixed(2)+'%'])):'至少需要两只可穿透基金。')+'</details>'+
@@ -201,7 +202,7 @@
   function reset() {
     generation++;
     review = exposure = null;
-    proxy=false; links={}; draft=focus=''; group='company'; visibleGroups=[];
+    proxy=true; links={}; draft=focus=''; group='company'; visibleGroups=[];
     cash.clear();
     body.replaceChildren();
   }
