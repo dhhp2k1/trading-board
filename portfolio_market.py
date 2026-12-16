@@ -416,8 +416,7 @@ def _market_quote(raw, now):
     bid, ask = positive(raw.get("bid")), positive(raw.get("ask"))
     amount = number(raw.get("amount"))
     # Preserve explicit no-trade evidence with the cached tick. Missing fields are unknown.
-    no_trade = ("open" not in raw and price == previous and amount == 0
-                and number(raw.get("volume")) == 0)
+    no_trade = "open" not in raw and amount == 0 and number(raw.get("volume")) == 0
     spread = 20000 * (ask - bid) / (ask + bid) if bid and ask and ask >= bid else None
     return _quote(price, previous, stamp.date().isoformat(), stamp.isoformat(sep=" "),
                   raw.get("source") or "未知来源", "market",

@@ -191,7 +191,7 @@ class PortfolioMarketTests(unittest.TestCase):
             for field in ("premium", "navPremium", "iopv"):
                 self.assertIsNone(row["etfMeta"][field])
 
-    def test_no_open_flat_zero_turnover_is_not_a_comparable_trade(self):
+    def test_no_open_zero_turnover_is_not_a_comparable_trade(self):
         from portfolio_ledger import Ledger
         from portfolio_snapshot import summarize
 
@@ -205,22 +205,34 @@ class PortfolioMarketTests(unittest.TestCase):
         batch = self.quotes(["sh510330", "sh510300"])
         raw = batch["sh510330"]
         raw.pop("open")
-        raw.update(price=4.2, volume=0, amount=0)
-        self.quotes = lambda symbols: batch
-        values = self.valuations(holdings)
-        single = [h for h in holdings if h["id"] == "510330"]
-        summary = summarize(ledger, single, data, values)["intraday"]
-        self.assertEqual(summary["periodComparable"], 0)
-        self.assertIsNone(summary["periodPnl"])
-        self.assertEqual(summary["coverage"]["fallbackIds"], ["510330"])
-        self.assertIsNone(values["510330"]["etfMeta"]["premium"])
-        mixed = summarize(ledger, holdings, data, values)["intraday"]
-        self.assertEqual((mixed["marketValue"], mixed["periodComparable"], mixed["periodPnl"]), (860, 1, 20))
+        for price in (4.4, 4.0, 4.2):
+            with self.subTest(price=price):
+                raw.update(price=price, volume=0, amount=0)
+                self.quotes = lambda symbols: batch
+                values = self.valuations(holdings)
+                single = [h for h in holdings if h["id"] == "510330"]
+                summary = summarize(ledger, single, data, values)["intraday"]
+                self.assertEqual(summary["periodComparable"], 0)
+                self.assertIsNone(summary["periodPnl"])
+                self.assertEqual(summary["coverage"]["fallbackIds"], ["510330"])
+                self.assertIsNone(values["510330"]["etfMeta"]["premium"])
+                mixed = summarize(ledger, holdings, data, values)["intraday"]
+                self.assertEqual((mixed["marketValue"], mixed["periodComparable"], mixed["periodPnl"]), (860, 1, 20))
+                row = values["510330"]
+                self.assertEqual((row["intraday"]["price"], row["intraday"]["date"]), (4.2, "2026-11-30"))
+                self.assertIsNone(row["intraday"]["changePct"])
+                self.assertIsNone(row["etfMeta"]["navPremium"])
         self.quotes = lambda symbols: {}
         self.assertTrue(self.valuations(single)["510330"]["intraday"]["fallback"])
         self.quotes = lambda symbols: batch
+        raw["price"] = 4.2
         for volume, amount in ((100, 420), (None, None), (None, 0), (0, None)):
-            raw.update(volume=volume, amount=amount)
+            raw.pop("volume", None)
+            raw.pop("amount", None)
+            if volume is not None:
+                raw["volume"] = volume
+            if amount is not None:
+                raw["amount"] = amount
             values = self.valuations(single)
             summary = summarize(ledger, single, data, values)["intraday"]
             self.assertEqual((summary["periodComparable"], summary["periodPnl"]), (1, 0))
