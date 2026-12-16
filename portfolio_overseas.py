@@ -92,17 +92,29 @@ def spy_sheet(raw, ticker="SPY"):
             rows[row.get("r")] = fields
     if rows["2"]["B"] != ticker or rows["5"]["E"] != "Weight" or rows["5"]["B"] != "Ticker":
         raise ValueError("持仓格式变化")
-    day, month, year = rows["3"]["B"].split()[-1].split("-")
-    stamp = date(int(year), "Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split().index(month.title())+1, int(day))
+    raw_day = rows.get("3", {}).get("B", "")
+    try:
+        day, month, year = raw_day.split()[-1].split("-")
+        stamp = date(int(year), "Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split().index(month.title())+1, int(day))
+    except (IndexError, ValueError):
+        raise HoldingDateError(raw_day) from None
     return stamp, [(r["B"], r["A"], r["E"], r.get("H")) for i, r in rows.items()
                    if int(i) > 5 and all(r.get(k) for k in "ABE") and r.get("H") == "USD"
                    and re.fullmatch(r"[A-Z]{1,5}(?:[. /-][A-Z])?", r["B"]) and r["B"] != "USD"]
 
 
+class HoldingDateError(ValueError):
+    """The provider supplied no usable holdings date."""
+
+
 def issuer(code, get, today):
     if code == "QQQ":
         report = json.loads(get(QQQ, timeout=6))
-        stamp = date.fromisoformat(report["effectiveBusinessDate"])
+        raw_day = report.get("effectiveBusinessDate")
+        try:
+            stamp = date.fromisoformat(raw_day)
+        except (TypeError, ValueError):
+            raise HoldingDateError(raw_day) from None
         entries = [(r["ticker"], r["issuerName"], r["percentageOfTotalNetAssets"], r.get("currency"))
                    for r in report["holdings"] if r.get("securityTypeCode") in ("COM", "ADR", "DRNY", "REIT")]
     elif code == "IXJ":
@@ -114,7 +126,9 @@ def issuer(code, get, today):
         return None
     rows = [{"code": ticker.strip(), "name": name, "pct": float(weight), "currency": currency}
             for ticker, name, weight, currency in entries if ticker and 0 < float(weight) <= 100]
-    if stamp > today or not 85 < sum(row["pct"] for row in rows) <= 100.01:
+    if stamp > today:
+        raise HoldingDateError(stamp.isoformat())
+    if not 85 < sum(row["pct"] for row in rows) <= 100.01:
         return None
     if code == "XBI":
         for row in rows:

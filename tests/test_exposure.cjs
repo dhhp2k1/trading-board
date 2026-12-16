@@ -1,9 +1,10 @@
 const test=require('node:test');
 const assert=require('node:assert/strict');
-const {calculate,parseLinks}=require('../static/portfolio/exposure.js');
+const {calculate:runExposure,parseLinks}=require('../static/portfolio/exposure.js');
 const ndx={name:'纳斯达克100',etf:'QQQ'};
 const tracking={'159941':ndx,'159632':ndx,'040046':ndx};
 const day='2026-09-30';
+const calculate=(positions,data,options)=>runExposure(positions,{asOf:day,...data},options);
 test('Netflix is an equity while unrecognized ETF products remain unresolved',()=>{
  const data={tracking,funds:{a:'021778'},reports:{
    '021778':{date:day,stocks:[{code:'159941',fund:true,pct:90.61}]},
@@ -63,7 +64,8 @@ test('two ETF layers multiply disclosed NAV weights, cyclic, missing and invalid
 });
 test('proxy replaces disclosure for the matched holding only, date and exposure trace stay intact',()=>{
  const p={...positions[0],exposure:0.9};
- const r=calculate([p],{...input,tracking:{'000001':ndx}});
+ const reports={...input.reports,'000001':report([{code:'NVDA',pct:10}])};
+ const r=calculate([p],{...input,reports,tracking:{'000001':ndx}});
  assert.equal(r.estimate,162);assert.equal(r.actual,0);
  assert.match(r.groups[0].parts[0].path.join('/'),/QQQ 2026-09-30/);
  assert.equal(calculate([{...p,referenceSymbol:'sz159941',name:'纳斯达克100等权'}],{...input,tracking}).estimate,0);
@@ -118,4 +120,79 @@ test('a feeder with a truncated name cannot borrow the whole ETF weight',()=>{
  const r=calculate([positions[0]],data);
  assert.deepEqual([r.actual,r.estimate,r.unknown],[400,0,600]);
  assert.ok(r.roots[0].issues.has('缺联接比例，按披露'));
+});
+
+const asOf='2026-12-16';
+const ago=n=>new Date(Date.parse(asOf)-n*86400000).toISOString().slice(0,10);
+function compareSource({type='daily',date=asOf,weight=99,base=95,scale=1,rows,links={},group='company',proxy=true}={}) {
+ const etf=type==='quarterly'?'510300':'QQQ';
+ const index=type==='monthly'?'000300':'';
+ const key=index?'index:'+index:etf;
+ const data={asOf,funds:{h:'123456'},tracking:{'123456':{name:'指数样本',etf,index}},reports:{
+   '123456':{date:asOf,stocks:[{code:'NVDA',pct:base}]},
+   [key]:{date,source:'样本来源',stocks:rows||[{code:'MSFT',pct:weight}]}
+ }};
+ const r=calculate([{id:'h',shares:1,value:1000,exposure:scale}],data,{links,group,proxy});
+ assert.ok(Math.abs(r.actual+r.estimate+r.unknown-r.base)<1e-7);
+ return {...r,issues:[...r.roots[0].issues].join('/'),dates:[...r.roots[0].dates].join('/')};
+}
+test('old 10% ETF cannot displace 95% disclosed, and both coverages and dates remain visible',()=>{
+ const r=compareSource({date:ago(30),weight:10});
+ assert.deepEqual([r.actual,r.estimate,r.unknown],[950,0,50]);
+ assert.match(r.issues,/过期.*覆盖较低.*10\.00%.*95\.00%.*回退披露/);
+ assert.match(r.dates,/样本来源 2026-11-16.*2026-12-16/);
+});
+test('same-day proxy cannot count an unresolved ETF as company coverage',()=>{
+ const r=compareSource({rows:[{code:'MSFT',pct:10},{code:'OTHER',name:'Other ETF',pct:89}]});
+ assert.equal(r.actual,950);
+ assert.match(r.issues,/覆盖较低.*10\.00%.*95\.00%/);
+});
+test('tracking ratio is included before comparing the same denominator',()=>{
+ const r=compareSource({scale:0.9,weight:100});
+ assert.equal(r.actual,950);
+ assert.match(r.issues,/90\.00%.*95\.00%/);
+});
+test('a 2022 monthly snapshot is rejected even at 100% coverage',()=>{
+ const r=compareSource({type:'monthly',date:'2022-12-30',weight:100});
+ assert.equal(r.actual,950);
+ assert.match(r.issues,/已过期/);
+});
+test('a stale but more complete daily ETF falls back without blending',()=>{
+ const r=compareSource({date:ago(8)});
+ assert.deepEqual([r.groups.length,r.groups[0].key,r.estimate],[1,'NVDA',0]);
+ assert.match(r.issues,/过期/);
+});
+test('fresh daily ETF and pure disclosure are mutually exclusive',()=>{
+ const a=compareSource(), b=compareSource({proxy:false});
+ assert.deepEqual([a.actual,a.estimate,b.actual,b.estimate],[0,990,950,0]);
+ assert.equal(a.groups[0].key,'MSFT');
+ assert.equal(b.groups[0].key,'NVDA');
+});
+for(const [type,limit] of [['monthly',45],['daily',7],['quarterly',135]]) {
+ test(type+' estimate accepts exactly the calendar limit and rejects the next day',()=>{
+   assert.equal(compareSource({type,date:ago(limit)}).estimate,990);
+   assert.equal(compareSource({type,date:ago(limit+1)}).estimate,0);
+ });
+}
+for(const [date,reason] of [['','缺日期'],['2026-02-29','日期异常'],['2026-12-17','未来日期']]) {
+ test('reject '+reason+' and keep actual disclosure',()=>{
+   const r=compareSource({date});
+   assert.equal(r.actual,950);
+   assert.ok(r.issues.includes(reason));
+ });
+}
+test('a child ETF compares against its own disclosure only, preserving parent and sibling',()=>{
+ const data={asOf,funds:{h:'000001'},tracking,reports:{
+   '000001':{date:asOf,stocks:[{code:'159941',fund:true,pct:40},{code:'AAPL',pct:20}]},
+   '159941':{date:asOf,stocks:[{code:'NVDA',pct:95}]},
+   QQQ:{date:asOf,stocks:[{code:'MSFT',pct:70}]}
+ }};
+ const r=calculate([{id:'h',value:1000,shares:1}],data);
+ assert.deepEqual([r.actual,r.estimate,r.unknown],[580,0,420]);
+ assert.deepEqual(r.groups.map(g=>g.amount),[380,200]);
+});
+test('expired source without disclosure leaves the whole path unknown',()=>{
+ const data={asOf,funds:{h:'159941'},tracking,reports:{QQQ:{date:ago(8),stocks:[{code:'MSFT',pct:99}]}}};
+ const r=calculate([{id:'h',value:1000,shares:1}],data);
+ assert.deepEqual([r.actual,r.estimate,r.unknown],[0,0,1000]);
 });

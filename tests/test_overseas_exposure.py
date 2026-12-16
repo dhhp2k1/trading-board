@@ -85,6 +85,22 @@ USD,Dollar,Cash,1,United States,USD,USD'''
         self.assertEqual(report["stocks"][0]["code"], "NVDA")
         self.assertIsNone(exposure.summary_report(text.replace("7.72%", "102%"), self.day))
 
+    def test_bad_provider_date_returns_diagnostic_without_positions(self):
+        for stamp, reason in [(None, "缺日期"), ("2026-02-29", "日期异常"), ("2027-01-01", "未来日期")]:
+            data = dict(effectiveBusinessDate=stamp, holdings=[])
+            report = exposure.fetch("QQQ", lambda *a, **k: json.dumps(data), self.day)
+            self.assertEqual(report["dateIssue"], reason)
+            self.assertEqual(report["stocks"], [])
+            with patch.object(exposure.Path, "read_text", return_value=json.dumps({"000300": [[stamp]]})):
+                idx = exposure.fetch("index:000300", None, self.day)
+            self.assertEqual(idx["dateIssue"], reason)
+            self.assertEqual(idx["stocks"], [])
+
+    def test_quarterly_proxy_rejects_future_date(self):
+        report = exposure.fetch("510300", lambda *a, **k: "<h4>2027-01-01</h4>", self.day)
+        self.assertEqual(report["dateIssue"], "未来日期")
+        self.assertEqual(report["stocks"], [])
+
     def test_issuer_no_cash_or_futures(self):
         def row(ticker, wt, asset):
             return dict(ticker=ticker, issuerName=ticker, securityTypeCode=asset,

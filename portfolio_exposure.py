@@ -11,7 +11,7 @@ from threading import Lock
 from time import monotonic
 
 from portfolio_market import LINKS, _listed_fund, _listed_symbol
-from portfolio_overseas import issuer, classifications, chinese_names
+from portfolio_overseas import HoldingDateError, issuer, classifications, chinese_names
 
 _POOL = ThreadPoolExecutor(max_workers=8, thread_name_prefix="disclosure")
 _LOCK = Lock()
@@ -240,9 +240,29 @@ def index_rows(rows, code, today):
         return dict(date=days.pop().isoformat(), stocks=stocks, source="中证指数 " + code)
 
 
+def rejected_date(source, day, today):
+    # Preserve a diagnostic without exposing any unusable constituent rows.
+    issue = "日期异常" if day else "缺日期"
+    try:
+        if date.fromisoformat(day) > today:
+            issue = "未来日期"
+    except (ValueError, TypeError):
+        pass
+    return dict(source=source, date=str(day or "")[:32], dateIssue=issue, stocks=[])
+
+
 def fetch(code, get, today):
     if code.startswith("index:"):
         doc = json.loads(Path(__file__).with_name("index_weights.json").read_text("utf-8"))[code[6:]]
+        dates = {row[0] for row in doc}
+        if len(dates) != 1:
+            return rejected_date("中证指数", "日期不一致" if dates else "", today)
+        day = dates.pop()
+        try:
+            if date.fromisoformat(day) > today:
+                return rejected_date("中证指数", day, today)
+        except (ValueError, TypeError):
+            return rejected_date("中证指数", day, today)
         return index_rows(doc, code[6:], today)
     if code.startswith("bond:"):
         return bond_report(get("https://fund.eastmoney.com/" + code[5:] + ".html", timeout=4), today)
@@ -261,16 +281,42 @@ def fetch(code, get, today):
     if code == "metadata":
         return classifications(get)
     if code in ("QQQ", "SPY", "XBI", "IXJ"):
-        return issuer(code, get, today)
+        try:
+            return issuer(code, get, today)
+        except HoldingDateError as exc:
+            return rejected_date("Invesco" if code == "QQQ" else "State Street", exc.args[0], today)
     url = ("https://fundf10.eastmoney.com/FundArchivesDatas.aspx?type=jjcc"
            f"&code={code}&topline=10000&year=&month=")
+    archive = ""
     try:
-        result = parse(get(url, referer="https://fundf10.eastmoney.com/", timeout=3), today)
+        archive = get(url, referer="https://fundf10.eastmoney.com/", timeout=3)
+        result = parse(archive, today)
         if result:
             return {**result, "source": "天天基金股票明细"}
     except (ValueError, TypeError, OSError):
         pass
-    return summary_report(get(f"https://fund.eastmoney.com/{code}.html", timeout=4), today)
+    summary = ""
+    try:
+        summary = get(f"https://fund.eastmoney.com/{code}.html", timeout=4)
+        result = summary_report(summary, today)
+        if result:
+            return result
+    except (ValueError, TypeError, OSError):
+        pass
+    # Only diagnose a failed ETF source, never replace a usable alternative report.
+    if code in TRACKING and TRACKING[code]["etf"] == code:
+        for marker, text in (("<h4", archive), ("持仓截止日期", summary)):
+            if marker not in text:
+                continue
+            stamp = re.search(r"\d{4}-\d{2}-\d{2}", text.split(marker, 1)[1][:160])
+            day = stamp[0] if stamp else ""
+            try:
+                if date.fromisoformat(day) <= today:
+                    continue
+            except ValueError:
+                pass
+            return rejected_date("天天基金", day, today)
+    return None
 
 
 def reports(snapshot, get, today, extra=()):
@@ -362,7 +408,8 @@ def reports(snapshot, get, today, extra=()):
                 metadata[ticker] = {**metadata.get(ticker, {}), "name": name}
         else:
             reports_by_code[key] = result
-    return {"revision": snapshot["revision"], "funds": funds, "reports": reports_by_code, "metadata": metadata,
+    return {"asOf": today.isoformat(), "revision": snapshot["revision"], "funds": funds,
+            "reports": reports_by_code, "metadata": metadata,
             "tracking": {k: v for k, v in tracking_map().items() if k in codes or k in children or k in ("QQQM", "VOO", "IVV")},
             "industryDate": industries()[0], "direct": direct, "targets": targets,
             "portfolios": {c: PRIMARY.get(c, c) for c in requested}, "products": products, "bonds": bonds}
@@ -387,6 +434,6 @@ def load_codes(codes, get, today, deadline):
                 reports_by_code[code] = None  # 单源失效只计入未知
     with _LOCK:
         for code, report in reports_by_code.items():
-            if not report:
+            if not report or report.get("dateIssue"):
                 _CACHE.pop(code, None)
     return reports_by_code

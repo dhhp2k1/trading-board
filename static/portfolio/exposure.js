@@ -72,10 +72,65 @@ const portfolioExposure = (() => {
         metadata[raw] || names[raw] || raw==='GOOGL' ? 'USD' : null) };
   }
 
-  function usable(report) {
-    const rows=report?.stocks;
-    return report?.date && rows?.length && rows.every(x=>x.code && !x.fund && Number.isFinite(x.pct) && x.pct>0)
-      && new Set(rows.map(x=>x.code)).size===rows.length && rows.reduce((n,x)=>n+x.pct,0)<=100.01;
+  // Calendar-day tolerances include publication lag. Never extend an estimate by cache age.
+  const limits={monthly:45,daily:7,quarterly:135};
+  const policy='按自然日计，含发布缓冲。月度指数 '+limits.monthly+' 天，发行商日持仓 '+limits.daily+
+    ' 天，境内 ETF 季报 '+limits.quarterly+' 天。超限不用于估算。';
+  const child=row=>row?.fund || ['SPY','QQQ','QQQM','IVV','VOO'].includes(row?.code);
+  const unresolved=row=>/(?:^|[^a-z])ETF(?![a-z])|交易型开放式|交易所交易基金/i.test(row.name||'');
+  function dateError(day,today) {
+    if (!day) return '缺日期';
+    if (!/^\d{4}-\d\d-\d\d$/.test(day) || !Number.isFinite(Date.parse(day)) ||
+        new Date(day).toISOString().slice(0,10)!==day) return '日期异常';
+    return day>today?'未来日期':'';
+  }
+  function validRows(rows) {
+    return Array.isArray(rows) && rows.length && rows.every(x=>x?.code && Number.isFinite(x.pct) && x.pct>0)
+      && rows.reduce((n,x)=>n+x.pct,0)<=100.01;
+  }
+  // Compare at one leaf, before grouping. Ancestor weights apply equally to both choices.
+  function coverage(rows,scale) {
+    if (!validRows(rows)) return 0;
+    const sum=rows.reduce((n,x)=>n+x.pct,0);
+    return scale*rows.reduce((n,x)=>n+(child(x)||unresolved(x)?0:x.pct),0)/Math.max(100,sum);
+  }
+  function selectSource(spec,ticker,original,reports,scale,today,root) {
+    const choices=[];
+    if (spec.index) choices.push(['index:'+spec.index,'指数权重',limits.monthly]);
+    if (spec.etf && spec.etf!==ticker)
+      choices.push([spec.etf,'同指数ETF代理',/^\d{6}$/.test(spec.etf)?limits.quarterly:limits.daily]);
+    if (!choices.length) {
+      root.issues.add(spec.name+' 缺指数权重，按披露');
+      return null;
+    }
+    const baseline=dateError(original?.date,today)?0:coverage(original.stocks,1);
+    const pct=n=>(100*n).toFixed(2)+'%';
+    for (const [source,kind,limit] of choices) {
+      const r=reports[source];
+      const label=ticker+' '+spec.name+' '+kind+' '+source.replace('index:','');
+      if (!r) { root.issues.add(label+' 缺数据'); continue; }
+      const rows=r.stocks;
+      const stamp=label+' '+(r.source||'')+' '+(r.date||'—')+'（限 '+limit+' 天）';
+      root.dates.add(stamp);
+      const age=(Date.parse(today)-Date.parse(r.date))/86400000;
+      const error=r.dateIssue || dateError(r.date,today) || (age>limit?'已过期':'');
+      if (!validRows(rows) || rows.some(child) || new Set(rows.map(x=>x.code)).size!==rows.length) {
+        root.issues.add(label+' '+(error||'权重异常'));
+        if (baseline) break;
+        continue;
+      }
+      const candidate=coverage(rows,scale);
+      if (error || !candidate || candidate+1e-12<baseline) {
+        root.issues.add(label+' '+[error,!candidate?'无有效公司':candidate+1e-12<baseline?'覆盖较低':'']
+          .filter(Boolean).join('、')+'（估算 '+pct(candidate)+'，披露 '+pct(baseline)+'），未采用');
+        if (baseline) break;
+        continue;
+      }
+      if (source===spec.etf) root.issues.add('缺可用指数权重，使用同指数ETF披露');
+      return {source,report:r,note:label+' 估算 × '+pct(scale)};
+    }
+    root.issues.add(spec.name+(baseline?' 回退披露':' 无可用估算'));
+    return null;
   }
 
   // One parent, one report date. Replaces rather than adds to that parent's online disclosure.
@@ -101,6 +156,7 @@ const portfolioExposure = (() => {
   function calculate(positions, data, options={}) {
     const {funds,reports,metadata={},tracking={},direct={}} = data;
     const {links={},proxy=true,group='company'} = options;
+    const today=data.asOf || new Date(Date.now()+8*3600000).toISOString().slice(0,10);
     const groups = new Map(), roots=[], vectors=new Map(), companies=new Map();
     let base=0, actual=0, estimate=0, missing=0;
     const highlights={NVDA:0,'美国':0,'信息技术':0},productValues={gold:0,bond:0};
@@ -139,43 +195,41 @@ const portfolioExposure = (() => {
         if (visited.includes(ticker) || visited.length>=8 || ++visits>2000) { root.issues.add('循环或层数超限'); return; }
         let r=links[ticker] || reports[ticker];
         const spec=tracking[ticker];
-        const parent=links[ticker] || r?.stocks?.some(x=>x.fund);
+        const parent=links[ticker] || r?.stocks?.some(child);
         const feeder=spec?.feeder || !visited.length && /联接|连接/.test(h.name||'');
         if (proxy && !visited.length && !spec && (h.qdii || /指数|ETF|联接|纳指|标普/i.test(h.name||'')))
           root.issues.add(ticker+' 未确认跟踪指数，按披露');
         if (proxy && !parent && spec) {
-          const key='index:'+spec.index;
-          const source=spec.index && usable(reports[key]) ? key :
-            spec.etf!==ticker && usable(reports[spec.etf]) ? spec.etf : null;
           if (feeder) root.issues.add('缺联接比例，按披露');
-          else if (source) {
-            const kind=source===key?'指数权重':'同指数ETF代理';
+          else {
             const scale=!visited.length && Number.isFinite(h.exposure) && h.exposure>=0 && h.exposure<=1 ? h.exposure : 1;
-            const note=ticker+' '+spec.name+' '+kind+'估算 '+source.replace('index:','')+' × '+(scale*100).toFixed(2)+'%';
-            amount*=scale;
-            path=[...path,note];
-            estimated=true;
-            r=reports[source];
-            root.dates.add(note+' '+(r.source||'ETF披露')+' '+r.date);
-            if (scale<1) root.issues.add('未跟踪部分');
-            if (source!==key) root.issues.add('缺指数权重，使用ETF披露');
-            ticker=source;
-          } else root.issues.add(spec.name+' 缺指数权重，按披露');
+            const choice=selectSource(spec,ticker,r,reports,scale,today,root);
+            if (choice) {
+              amount*=scale;
+              path=[...path,choice.note];
+              estimated=true;
+              r=choice.report;
+              if (scale<1) root.issues.add('未跟踪部分');
+              ticker=choice.source;
+            }
+          }
         } else if (proxy && !spec && !parent && visited.length) {
           root.issues.add(ticker+' 未确认跟踪指数，按披露');
         }
+        const invalid=r && (r.dateIssue || dateError(r.date,today));
+        if (invalid) { root.issues.add(ticker+' '+(r.date||'')+' '+invalid); return; }
         if (!r?.stocks?.length) { root.issues.add(ticker+' 缺披露'); return; }
+        if (!validRows(r.stocks)) { root.issues.add('权重异常'); return; }
         const sum=r.stocks.reduce((n,x)=>n+x.pct,0);
-        if (sum>100.01 || r.stocks.some(x=>!(x.pct>0 && Number.isFinite(x.pct)))) { root.issues.add('权重异常'); return; }
         if (!estimated) root.dates.add(ticker+' '+r.date+' '+(r.source||'披露'));
         if (sum<99.999999) root.issues.add(estimated?'估算未覆盖':'未披露或非股票');
         for (const row of r.stocks) {
           const part=amount*row.pct/Math.max(100,sum);
           const next=[...path,ticker.replace('index:','')+' '+r.date+' '+(r.source||'披露')+' × '+row.pct+'%'];
-          if (row.fund || ['SPY','QQQ','QQQM','IVV','VOO'].includes(row.code)) {
+          if (child(row)) {
             walk(row.code,part,next,[...visited,ticker],estimated);
           }
-          else if (/(?:^|[^a-z])ETF(?![a-z])|交易型开放式|交易所交易基金/i.test(row.name||'')) root.issues.add('待匹配子基金');
+          else if (unresolved(row)) root.issues.add('待匹配子基金');
           else add(row,part,next,estimated,ticker);
         }
       }
@@ -206,6 +260,6 @@ const portfolioExposure = (() => {
     return {base,actual,estimate,missing,highlights,unknown,productValues,roots,top,
       overlap:overlap.sort((a,b)=>b.ratio-a.ratio),groups:[...groups.values()].sort((a,b)=>b.amount-a.amount)};
   }
-  return {calculate,parseLinks,security};
+  return {calculate,parseLinks,security,policy};
 })();
 if(typeof module!=='undefined') module.exports=portfolioExposure;

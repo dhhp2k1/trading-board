@@ -128,7 +128,9 @@
       '<p>按人民币确认市值折算，缺价 '+missing+' 项未计入。持仓报告与估值日可能不同，未知不等于零。'+
       (proxy?'优先使用指数权重，其次使用同指数 ETF 披露估算。联接逐层按披露比例折算，直接跟踪按设置比例（默认 100%）。缺口不放大。':'仅计入披露与直持。')+'</p>'+
       '<div class="rv-tools"><input type="search" id="px-search" placeholder="筛选当前维度或代码" aria-label="筛选穿透结果"></div>'+
-      '<details><summary>来源与缺口 · '+roots.length+' 项</summary>'+
+      '<details><summary>来源与缺口 · '+roots.length+' 项'+
+        (proxy && roots.some(r=>[...r.issues].some(x=>/未采用|过期|日期|回退/.test(x)))?' · 有估算回退或异常':'')+'</summary>'+
+        (proxy?'<p>核验日 '+esc(exposure.asOf||today())+'。'+portfolioExposure.policy+' 覆盖按同一路径金额比较。</p>':'')+
         table(['持仓','渠道','确认市值','来源与权重日','本维度已识别','未识别金额','缺口原因'],sources)+
         '<p>天天基金、基谱、QDII Lens 及手录报告按净值权重逐层相乘。指数权重来自中证指数。ETF 成分来自 Invesco、State Street 与 iShares。中文名含腾讯行情名称与本地译名，行业及总部参考公开标普成分分类和本地映射，境内行业快照 '+esc(exposure.industryDate)+
         '。地区按公司总部或已知归属，币种按证券交易币种，不代表对冲后敞口。行业分类体系存在差异。</p></details>'+
