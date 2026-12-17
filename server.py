@@ -66,7 +66,19 @@ def cached(key, ttl, fn):
             if hit and now - hit[0] < ttl:
                 return hit[1]
         try:
-            val = fn()
+            minute = (hit and isinstance(key, tuple) and len(key) == 3 and key[0] == "k"
+                      and key[2] in MINUTE_PERIODS and re.fullmatch(r"(sh|sz|bj)\d{6}", key[1]))
+            try:
+                val = fn()
+            except ValueError:
+                if not minute:
+                    raise
+                val = None
+            if minute:
+                prior = hit[1]
+                if not val or (not prior.get("forming") and
+                               (val.get("forming") or val["bars"][-1]["time"] < prior["bars"][-1]["time"])):
+                    val = {**prior, "minuteWarning": "图表滞后，保留上次行情"}
             with _cache_lock:
                 _cache[key] = (time.time(), val)
             return val
@@ -650,6 +662,20 @@ def sina_minutes(symbol, period):
     return {"type": "line" if period == "min" else "candle", "bars": bars, "source": "新浪"}
 
 
+def tencent_minutes(symbol, period):
+    url = f"https://ifzq.gtimg.cn/appstock/app/kline/mkline?param={symbol},{period},,320"
+    rows = json.loads(http_get(url, timeout=3))["data"][symbol][period]
+    bars = [{"time": calendar.timegm(time.strptime(row[0], "%Y%m%d%H%M")),
+             "open": float(row[1]), "close": float(row[2]), "high": float(row[3]),
+             "low": float(row[4]), "volume": float(row[5])} for row in rows]
+    return {"type": "candle", "bars": bars, "source": "腾讯"}
+
+
+def yahoo_end_bars(bars, step):
+    return [dict(b, time=b["time"] + step) for b in bars
+            if 34200 <= b["time"] % 86400 < 41400 or 46800 <= b["time"] % 86400 < 54000]
+
+
 def mainland_minutes(symbol, period):
     """按交易时钟验收，主源每次缓存到期重新尝试。时间均为北京时间显示坐标。"""
     step = 60 if period == "min" else int(period[1:]) * 60
@@ -658,6 +684,9 @@ def mainland_minutes(symbol, period):
                ("雅虎", lambda s, p: yahoo_kline(to_yahoo_symbol(s), p))]
     if period == "min":
         sources = [("腾讯", tencent_kline), ("东方财富", em_kline), ("新浪", sina_minutes)]
+    elif period in ("m1", "m5"):
+        sources.insert(2, ("腾讯", tencent_minutes))
+    forming = completed = None
     for name, load in sources:
         try:
             data = load(symbol, period)
@@ -674,25 +703,42 @@ def mainland_minutes(symbol, period):
                 raise ValueError("缺少分钟线")
             session, reference = quote_provider._asia_session(symbol, time.time())
             mark = reference + BJ_OFF
-            last = bars[-1]["time"]
-            # 新浪、东财以区间结束标记，正在形成的 K 线可领先当前时钟一个周期。
+            if name == "雅虎":
+                bars = yahoo_end_bars(bars, step)
             anchor = minute_anchor(mark)
-            ceiling = anchor + math.ceil((mark - anchor) / step) * step
-            if last > (ceiling if session == "open" else mark):
-                raise ValueError("分钟线时间超前")
-            if name == "雅虎" and ((last - minute_anchor(last)) % step or not bars[-1]["volume"]):
-                raise ValueError("雅虎末根未对齐或无成交量")
-            lag = mark - last
-            if session == "open" and 46800 <= mark % 86400 and last <= mark - mark % 86400 + 41400:
-                lag -= 5400
-            # 结束时间标记的 K 线到下一周期后只留两分钟发布余量。
-            tolerance = step + 60 if name == "雅虎" else 120
-            if lag <= (tolerance if session == "open" else 0):
+            expected = anchor + (mark - anchor) // step * step
+            if expected % 86400 == 46800:
+                expected -= 5400
+            # 形成中 K 线不替代已完成行情。仅有形成中数据时明确标记。
+            while bars and (not bars[-1]["volume"] or bars[-1]["time"] > mark):
+                end = bars[-1]["time"]
+                if (period == "m60" and bars[-1]["volume"] and session == "open"
+                        and mark < end <= mark + step and not (end - anchor) % step):
+                    return {**data, "bars": bars, "forming": True}
+                if (len(bars) == 1 and bars[-1]["volume"] and session == "open"
+                        and mark < end <= mark + step and not (end - anchor) % step and not forming):
+                    forming = {**data, "bars": bars, "forming": True}
+                bars = bars[:-1]
+            if not bars:
+                continue
+            last = bars[-1]["time"]
+            if ((last - minute_anchor(last)) % step or not
+                    (34200 <= last % 86400 <= 41400 or 46800 < last % 86400 <= 54000)):
+                continue
+            data = {**data, "bars": bars}
+            if last >= expected:
+                if period == "m60" and mark - last > 120:
+                    completed = completed or data
+                    continue
                 return data
             if best is None or last > best["bars"][-1]["time"]:
                 best = data
         except Exception as exc:
             errors.append(f"{name}: {exc}")
+    if completed:
+        return completed
+    if forming and not best:
+        return forming
     if best:
         return {**best, "minuteWarning": "图表滞后，暂无更新的分钟线"}
     raise ValueError("；".join(errors))
@@ -884,6 +930,8 @@ def older_kline(symbol, period, before):
             if start >= real_end:
                 raise ValueError("超出雅虎可回溯范围")
             d = yahoo_kline(to_yahoo_symbol(symbol), period, period1=start, period2=real_end)
+            if re.fullmatch(r"(sh|sz|bj)\d{6}", symbol) and period in MINUTE_PERIODS:
+                d["bars"] = yahoo_end_bars(d["bars"], 60 if period == "min" else int(period[1:]) * 60)
             bars = [b for b in d["bars"] if b["time"] < before]
         except Exception:  # noqa: BLE001
             bars = []

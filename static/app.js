@@ -1143,6 +1143,8 @@ function saveKlineCache(s, p, d) {
     const curKey = kkey(s, p);
     const dayKey = kkey(s, "day");
     if (p !== "day" && prev[dayKey]) next[dayKey] = prev[dayKey];
+    if (mainlandChart(s) && !prev[curKey]?.forming && prev[curKey]?.bars?.length &&
+        (d.forming || prev[curKey].bars.at(-1).time > slim.bars.at(-1).time)) return;
     next[curKey] = slim;
     let encoded = JSON.stringify({ ts: Date.now(), items: next });
     if (encoded.length > 150000) encoded = JSON.stringify({ ts: Date.now(), items: { [curKey]: slim } });
@@ -1157,7 +1159,8 @@ function fetchKline(s, p) {
   const pr = fetch(`/api/kline?s=${encodeURIComponent(s)}&p=${p}`).then((r) => r.json()).then((d) => {
     if (d && d.bars && d.bars.length && !d.error) {
       const prior = klineCache.get(k)?.d;
-      if (mainlandChart(s) && prior?.bars.at(-1).time > d.bars.at(-1).time)
+      if (mainlandChart(s) && prior?.bars.length && !prior.forming &&
+          (d.forming || prior.bars.at(-1).time > d.bars.at(-1).time))
         d = { ...prior, minuteWarning: "返回数据较旧，保留上次行情" };
       klineCache.set(k, { d, at: Date.now() });
       saveKlineCache(s, p, d);
@@ -1205,6 +1208,10 @@ async function showEventOnChart({ timestamp, title, kind, symbol = state.selecte
   if (request !== eventChartRequest) return false;
   if (!hasMinute(data)) { toast("该时刻无 1 分钟行情"); return false; }
 
+  const current = klineCache.get(key)?.d;
+  if (current && current !== data && current.bars.at(-1).time >= data.bars.at(-1).time) {
+    data = { ...current, bars: data.bars.filter(b => b.time < current.bars[0].time).concat(current.bars) };
+  }
   klineCache.set(key, { d: data, at: Date.now() });
   state.period = period;
   setSeg("#periods", "p", period);
@@ -1305,7 +1312,7 @@ function renderChart(d, fit, key = shownKey) {
   showLegend(window.chartGuide?.cursor?.());
 }
 
-async function loadChart(fit = true) {
+async function loadChart(fit = true, force = false) {
   if (MINI) return;
   if (!chart) { $("#legend").textContent = "主图加载失败"; return; }
   const s = state.selected, p = state.period; if (!s) return;
@@ -1326,7 +1333,7 @@ async function loadChart(fit = true) {
     drawings?.bind(null);
     clearMainChart(chart);
   }
-  if (hit && Date.now() - hit.at < maxAge(p)) { prefetch(s); return; }
+  if (!force && hit && Date.now() - hit.at < maxAge(p)) { prefetch(s); return; }
   if (!hit && fit) $("#legend").textContent = "加载中…";
   let d, failure;
   try { d = await fetchKline(s, p); }
@@ -1338,6 +1345,7 @@ async function loadChart(fit = true) {
     else if (mainlandChart(s) && shownKey === k && chartData) {
       hit.d.minuteWarning = chartData.minuteWarning = "刷新失败，保留上次行情";
       showLegend();
+      window.dispatchEvent(new CustomEvent("board:chart-ready", { detail: k }));
     }
     return;
   }
@@ -1369,7 +1377,8 @@ async function loadOlder() {
   $("#legend").textContent = "加载更早数据…";
   try {
     const d = await (await fetch(`/api/kline?s=${encodeURIComponent(s)}&p=${p}&before=${first}`)).json();
-    if (shownKey !== k || k !== kkey(state.selected, state.period) || chartData !== d0) return;
+    if (shownKey !== k || k !== kkey(state.selected, state.period) || chartData !== d0 ||
+        klineCache.get(k)?.d?.bars.at(-1).time > d0.bars.at(-1).time) return;
     const incompatible = mainlandChart(s) && !isIntraday(p) && d0.adjustment !== d.adjustment;
     const older = incompatible ? [] : (d.bars || []).filter((b) => b.time < first);
     if (!older.length) { exhausted.add(k); showLegend(null); return; }
@@ -1402,7 +1411,10 @@ function showLegend(param) {
   window.chartGuide?.read?.(param?.dataIndex);
   const full = d.bars[param?.dataIndex] || d.bars.at(-1);
   const basis = mainlandChart(state.selected) && !isIntraday(state.period) && d.adjustment ? " · " + d.adjustment : "";
-  const tag = `<b style="color:var(--head)">${PNAME[state.period]}</b> <span class="muted">· ${d.source || ""}${basis}${d.minuteWarning ? " · 暂用旧数据" : ""}</span>`;
+  const status = d.minuteWarning ? "图表滞后" : d.forming ? "形成中" : "";
+  const lastTime = status && full !== d.bars.at(-1) && Number.isFinite(d.bars.at(-1)?.time)
+    ? new Date(d.bars.at(-1).time * 1000).toISOString().slice(5, 16).replace("T", " ") : "";
+  const tag = `<b style="color:var(--head)">${PNAME[state.period]}</b> <span class="muted">· ${d.source || ""}${basis}${status ? " · " + status + " " + lastTime : ""}</span>`;
   const tstr = typeof full.time === "number" ? new Date(full.time * 1000).toISOString().slice(5, 16).replace("T", " ") : full.time;
   const guideOn = Boolean(window.chartGuide?.active?.());
   if (d.type === "line") {
@@ -2150,7 +2162,7 @@ $("#chart").addEventListener("contextmenu", (e) => {
       { label: "清除所有叠加", disabled: !ovList().length && !window.sessionOverlayMenu?.active(),
         action: () => { removeOverlay(null); window.sessionOverlayMenu?.clear(); } },
     ] },
-    { label: "刷新数据", key: "F5", action: () => { klineCache.delete(kkey(s, state.period)); loadChart(false); } },
+    { label: "刷新数据", key: "F5", action: () => loadChart(false, true) },
     "-",
     { label: "周期", sub: Object.entries(PNAME).map(([p, n]) => ({ label: n, checked: state.period === p,
       action: () => { state.period = p; save(); setSeg("#periods", "p", p); loadChart(true); } })) },
@@ -2221,7 +2233,7 @@ document.addEventListener("contextmenu", (e) => {
 });
 // F5 刷新数据而不是整页刷新
 document.addEventListener("keydown", (e) => {
-  if (e.key === "F5") { e.preventDefault(); refresh(); klineCache.delete(kkey(state.selected, state.period)); loadChart(false); toast("正在刷新行情…"); }
+  if (e.key === "F5") { e.preventDefault(); refresh(); loadChart(false, true); toast("正在刷新行情…"); }
   if (e.key === "Home" && !e.target.closest("input, textarea")) chart?.scrollToRealTime();
 });
 

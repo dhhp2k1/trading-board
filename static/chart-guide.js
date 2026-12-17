@@ -150,7 +150,7 @@
     let lag = reference - bar.time;
     if (domestic && Math.floor(quote / 86400) === Math.floor(bar.time / 86400))
       lag -= Math.max(0, Math.min(quote % 86400, 46800) - Math.max(bar.time % 86400, 41400));
-    const tolerance = domestic && source !== "雅虎" ? 120 : (interval + 1) * 60;
+    const tolerance = domestic ? interval * 60 - 1 : (interval + 1) * 60;
     if (lag > tolerance)
       return "图表滞后，报价时间 " + new Date(quote * 1000).toISOString().slice(5, 16).replace("T", " ");
     if (domestic && source === "雅虎" && bar.time % 60 && bar.volume === 0)
@@ -185,7 +185,7 @@
     pinnedTime = history ? bars[i].time : null;
     const symbol = state.selected;
     const precision = quotes[symbol]?.fundType || /^(sh5|sz1)/.test(symbol) ? 3 : 2;
-    const reason = history ? "" : chartData.minuteWarning || (isIntraday(state.period)
+    const reason = history ? "" : chartData.minuteWarning || (chartData.forming && "当前周期形成中") || (isIntraday(state.period)
       ? pauseReason(state.period, bars[i], quoteHealth(symbol), symbol, chartData.source)
       : mainlandBarIssue(symbol, bars[i].time, quotes[symbol], quoteHealth(symbol), bars[i].close));
     const result = reason ? { title: "暂停解读", parts: [reason] } : analyze(state.period, bars, i, precision);

@@ -7,6 +7,8 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import server
 
+tencent = server.tencent_minutes
+
 
 def stamp(hm):
     return server.bj_ts("2026-12-15 " + hm)
@@ -19,7 +21,7 @@ def sample(t, source="新浪"):
 
 class MinuteTests(unittest.TestCase):
     def setUp(self):
-        for attr in ("sina_minutes", "em_kline", "yahoo_kline"):
+        for attr in ("sina_minutes", "em_kline", "tencent_minutes", "yahoo_kline"):
             mock = patch.object(server, attr, side_effect=ConnectionError("offline"))
             setattr(self, attr, mock.start())
             self.addCleanup(mock.stop)
@@ -60,7 +62,43 @@ class MinuteTests(unittest.TestCase):
             self.assertNotIn("minuteWarning", self.read("m60", now))
         self.sina_minutes.side_effect = [sample("10:30")]
         self.em_kline.side_effect = [sample("11:30", "东方财富")]
-        self.assertEqual(self.read("m60", "10:55")["source"], "东方财富")
+        result = self.read("m60", "10:55")
+        self.assertEqual(result["source"], "东方财富")
+        self.assertTrue(result["forming"])
+
+    def test_tencent_completed_bar_beats_stale_and_forming(self):
+        self.sina_minutes.side_effect = [sample("13:20")]
+        rows = [["202612151330", "2.39", "2.393", "2.4", "2.38", "445553"],
+                ["202612151335", "2.39", "2.4", "2.4", "2.38", "123"]]
+        self.tencent_minutes.side_effect = tencent
+        with patch("server.http_get", return_value=json.dumps({"data": {"sh600519": {"m5": rows}}})):
+            result = self.read("m5", "13:33")
+        self.assertEqual(result["source"], "腾讯")
+        bar = result["bars"][-1]
+        self.assertEqual((bar["time"], bar["close"], bar["volume"]), (stamp("13:30"), 2.393, 445553))
+
+    def test_cached_regression_outage_and_recovery(self):
+        key = ("k", "sz159915", "m1")
+        with patch.object(server, "_cache", {}):
+            good = server.cached(key, 0, lambda: sample("09:54"))
+            for load in (lambda: sample("09:39", "雅虎"), lambda: self.read()):
+                kept = server.cached(key, 0, load)
+                self.assertEqual(kept["bars"], good["bars"])
+                self.assertIn("滞后", kept["minuteWarning"])
+            self.assertEqual(server.cached(key, 0, lambda: sample("09:55")), sample("09:55"))
+
+    def test_zero_auction_keeps_last_trade(self):
+        for at, prior in [("09:30", "09:29"), ("15:00", "14:59")]:
+            data = sample(at)
+            data["bars"][0]["volume"] = 0
+            previous = sample(prior)["bars"][0]
+            if at == "09:30":
+                previous["time"] = stamp("15:00") - 86400
+            data["bars"].insert(0, previous)
+            self.sina_minutes.side_effect = [data]
+            result = self.read("m1", at)
+            self.assertEqual(result["bars"], [previous])
+            self.assertIn("minuteWarning", result)
 
     def test_stale_tencent_line_fails_over(self):
         self.em_kline.side_effect = [sample("14:40", "东方财富")]
