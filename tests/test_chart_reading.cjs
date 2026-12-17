@@ -6,6 +6,39 @@ const bars = Array.from({length: 21}, (_, i) => ({
 }));
 const latest = patch => [...bars.slice(0, -1), {...bars.at(-1), ...patch}];
 
+test('m60 hydration, fetch and persistence compare the completed prefix through close', async () => {
+  const source = require('node:fs').readFileSync(require.resolve('../static/app.js'), 'utf8');
+  const cache = source.slice(source.indexOf('const klineCache ='), source.indexOf('let shownKey ='));
+  const key = 'sh600519|m60';
+  const series = (times, forming = false) => ({bars: times.map(time => ({time})), forming});
+  const yesterday = 15 * 3600, previous = 86400 + 10.5 * 3600, end = previous + 3600;
+  for (const initial of [yesterday, previous]) {
+    let stored = JSON.stringify({ts: Date.now(), items: {[key]: series([initial])}});
+    let incoming;
+    const api = require('node:vm').runInNewContext(cache + '\n({fetchKline,saveKlineCache})', {
+      state: {selected: 'sh600519'},
+      localStorage: {getItem: () => stored, setItem: (_, value) => { stored = value; }},
+      fetch: async () => ({json: () => incoming})
+    });
+    const persisted = () => JSON.parse(stored).items[key];
+    const fetchNext = data => {
+      incoming = data;
+      return api.fetchKline('sh600519', 'm60');
+    };
+    const live = series([previous, end], true);
+    assert.equal(await fetchNext(live), live);
+    assert.deepEqual(persisted(), live);
+    for (const old of [series([end], true), series([yesterday, end], true), series([yesterday])]) {
+      api.saveKlineCache('sh600519', 'm60', old);
+      assert.deepEqual(persisted().bars, live.bars);
+      assert.match((await fetchNext(old)).minuteWarning, /较旧/);
+    }
+    const done = series([previous, end]);
+    assert.equal(await fetchNext(done), done);
+    assert.deepEqual(persisted(), done);
+  }
+});
+
 test('mainland daily and aggregate bars cannot be patched across trading dates', () => {
   const source = require('node:fs').readFileSync(require.resolve('../static/main-chart.js'), 'utf8');
   const issue = require('node:vm').runInNewContext(source + '\nmainlandBarIssue');

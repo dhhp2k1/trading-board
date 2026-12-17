@@ -1132,6 +1132,14 @@ function hydrateKlineCache() {
     }
   } catch {}
 }
+function klineRegresses(prior, incoming) {
+  const last = prior?.bars?.at(prior.forming ? -2 : -1)?.time;
+  if (last == null) return false;
+  const bars = incoming.bars;
+  if (incoming.forming)
+    return bars.length < 2 || bars.at(-2).time < last || bars.at(-1).time <= last;
+  return bars.at(-1).time < last;
+}
 function saveKlineCache(s, p, d) {
   try {
     if (typeof state === "undefined" || s !== state.selected || !d?.bars?.length) return;
@@ -1143,8 +1151,7 @@ function saveKlineCache(s, p, d) {
     const curKey = kkey(s, p);
     const dayKey = kkey(s, "day");
     if (p !== "day" && prev[dayKey]) next[dayKey] = prev[dayKey];
-    if (mainlandChart(s) && !prev[curKey]?.forming && prev[curKey]?.bars?.length &&
-        (d.forming || prev[curKey].bars.at(-1).time > slim.bars.at(-1).time)) return;
+    if (mainlandChart(s) && klineRegresses(prev[curKey], slim)) return;
     next[curKey] = slim;
     let encoded = JSON.stringify({ ts: Date.now(), items: next });
     if (encoded.length > 150000) encoded = JSON.stringify({ ts: Date.now(), items: { [curKey]: slim } });
@@ -1159,8 +1166,7 @@ function fetchKline(s, p) {
   const pr = fetch(`/api/kline?s=${encodeURIComponent(s)}&p=${p}`).then((r) => r.json()).then((d) => {
     if (d && d.bars && d.bars.length && !d.error) {
       const prior = klineCache.get(k)?.d;
-      if (mainlandChart(s) && prior?.bars.length && !prior.forming &&
-          (d.forming || prior.bars.at(-1).time > d.bars.at(-1).time))
+      if (mainlandChart(s) && klineRegresses(prior, d))
         d = { ...prior, minuteWarning: "返回数据较旧，保留上次行情" };
       klineCache.set(k, { d, at: Date.now() });
       saveKlineCache(s, p, d);

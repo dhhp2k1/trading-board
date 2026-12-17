@@ -49,6 +49,18 @@ _swr_refreshing = set()
 _em_breaker = http_pool.CircuitBreaker()
 
 
+def _minute_regresses(prior, incoming):
+    # 形成中的末根不是已完成行情的时间下限。
+    offset = 2 if prior.get("forming") else 1
+    if len(prior["bars"]) < offset:
+        return False
+    last = prior["bars"][-offset]["time"]
+    bars = incoming["bars"]
+    if incoming.get("forming"):
+        return len(bars) < 2 or bars[-2]["time"] < last or bars[-1]["time"] <= last
+    return bars[-1]["time"] < last
+
+
 def cached(key, ttl, fn):
     now = time.time()
     with _cache_lock:
@@ -76,8 +88,7 @@ def cached(key, ttl, fn):
                 val = None
             if minute:
                 prior = hit[1]
-                if not val or (not prior.get("forming") and
-                               (val.get("forming") or val["bars"][-1]["time"] < prior["bars"][-1]["time"])):
+                if not val or _minute_regresses(prior, val):
                     val = {**prior, "minuteWarning": "图表滞后，保留上次行情"}
             with _cache_lock:
                 _cache[key] = (time.time(), val)
@@ -705,6 +716,9 @@ def mainland_minutes(symbol, period):
             mark = reference + BJ_OFF
             if name == "雅虎":
                 bars = yahoo_end_bars(bars, step)
+            if step > 60:
+                # 13:00 是复市时点，第一根完整的多分钟线要到 13:00 + step。
+                bars = [bar for bar in bars if bar["time"] % 86400 != 46800]
             anchor = minute_anchor(mark)
             expected = anchor + (mark - anchor) // step * step
             if expected % 86400 == 46800:
@@ -720,11 +734,11 @@ def mainland_minutes(symbol, period):
                     forming = {**data, "bars": bars, "forming": True}
                 bars = bars[:-1]
             if not bars:
-                continue
+                raise ValueError("缺少有效分钟线")
             last = bars[-1]["time"]
             if ((last - minute_anchor(last)) % step or not
-                    (34200 <= last % 86400 <= 41400 or 46800 < last % 86400 <= 54000)):
-                continue
+                    (34200 <= last % 86400 <= 41400 or 46800 <= last % 86400 <= 54000)):
+                raise ValueError("分钟线时间未对齐或不在交易时段")
             data = {**data, "bars": bars}
             if last >= expected:
                 if period == "m60" and mark - last > 120:
@@ -741,7 +755,7 @@ def mainland_minutes(symbol, period):
         return forming
     if best:
         return {**best, "minuteWarning": "图表滞后，暂无更新的分钟线"}
-    raise ValueError("；".join(errors))
+    raise ValueError("；".join(errors) or "缺少有效分钟线")
 
 
 def kline(symbol, period):

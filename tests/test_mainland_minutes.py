@@ -87,6 +87,41 @@ class MinuteTests(unittest.TestCase):
                 self.assertIn("滞后", kept["minuteWarning"])
             self.assertEqual(server.cached(key, 0, lambda: sample("09:55")), sample("09:55"))
 
+    def test_hourly_cache_tracks_completed_prefix(self):
+        key = ("k", "sh600519", "m60")
+        previous, current = sample("10:30"), sample("11:30")
+        current["bars"].insert(0, previous["bars"][0])
+        with patch.object(server, "_cache", {}):
+            server.cached(key, 0, lambda: previous)
+            self.sina_minutes.side_effect = [current, current]
+            live = server.cached(key, 0, lambda: self.read("m60", "10:55"))
+            self.assertEqual(live, dict(current, forming=True))
+            for forming, times in [(True, ["11:30"]), (True, ["09:30", "11:30"]), (False, ["09:30"])]:
+                older = {"forming": forming, "bars": [sample(t)["bars"][0] for t in times]}
+                kept = server.cached(key, 0, lambda: older)
+                self.assertEqual(kept["bars"], live["bars"])
+                self.assertIn("滞后", kept["minuteWarning"])
+            done = server.cached(key, 0, lambda: self.read("m60", "11:30"))
+            self.assertEqual(done, current)
+
+    def test_positive_reopen_tick_and_multiminute_prefix(self):
+        data = sample("13:00")
+        data["bars"].insert(0, sample("11:30")["bars"][0])
+        with patch("server.time.time", return_value=stamp("13:00") + 10 - server.BJ_OFF), \
+                patch("server.tencent_kline", return_value=data):
+            self.sina_minutes.side_effect = [data, data]
+            for period in ("min", "m1", "m5"):
+                with self.subTest(period=period):
+                    result = server.kline("sh600519", period)
+                    self.assertEqual(result["bars"], data["bars"][:1] if period == "m5" else data["bars"])
+                    self.assertNotIn("minuteWarning", result)
+
+    def test_invalid_session_reports_why_sources_were_skipped(self):
+        for source in (self.sina_minutes, self.em_kline, self.tencent_minutes, self.yahoo_kline):
+            source.side_effect = [sample("12:00")]
+        with self.assertRaisesRegex(ValueError, "新浪.*交易时段"):
+            self.read("m5", "13:01")
+
     def test_zero_auction_keeps_last_trade(self):
         for at, prior in [("09:30", "09:29"), ("15:00", "14:59")]:
             data = sample(at)
