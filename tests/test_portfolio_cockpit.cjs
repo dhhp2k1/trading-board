@@ -46,6 +46,14 @@ function cockpit(search = '', { hidden = false, call = () => new Promise(() => {
   return run;
 }
 
+test('holding groups survive an exposure module without indexOfHolding', () => {
+  for (const search of ['', '?embed=1']) {
+    const run = cockpit(search);
+    assert.equal(run("globalThis.portfolioExposure = {}; holdingGroupKey({id:'a', underlying:'A'})"), 'A');
+    assert.equal(run("holdingGroupKey({id:'b'})"), 'b');
+  }
+});
+
 test('embedded portfolio reports independently scoped amounts, coverage, sort fields and NAV history', () => {
   const run = cockpit('?embed=1&theme=dark&color=intl&privacy=0');
   run(`

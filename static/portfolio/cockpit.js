@@ -1380,7 +1380,7 @@ function holdingGroupName(h) {
 
 function holdingGroupKey(h) {
   const r=state.valuations[h.id];
-  const index=typeof portfolioExposure!=='undefined' && portfolioExposure.indexOfHolding({...h,underlying:r?.underlying||h.underlying});
+  const index=typeof portfolioExposure!=='undefined' && portfolioExposure.indexOfHolding?.({...h,underlying:r?.underlying||h.underlying});
   if (index==='QQQ') return '纳斯达克100';
   if (index==='SPY') return '标普500';
   return r?.underlying || r?.underlyingId || h.underlyingId || h.underlying || h.id;
