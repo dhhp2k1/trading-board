@@ -245,11 +245,59 @@ class QdiiContributionTests(TestCase):
     def test_futures_pnl_uses_notional_and_stays_out_of_asset_coverage(self):
         contract = "FNGZ26.NYB"
         data = {contract: self.series(100, 105, "USD"), "CNY=X": self.series(7, 7.07, "CNY")}
+        data[contract]["meta"]["symbol"] = contract
         result = _estimate({"price": 2, "date": "2026-11-30"}, self.now,
                            lambda symbol, *_: data.get(symbol, {}), lambda _now: ({}, "unconfigured"))
         self.assertEqual(result["coverage"], 0)
         self.assertEqual(result["contributions"][0]["kind"], "futures")
-        self.assertAlmostEqual(result["contributions"][0]["contribution"], FUTURES[contract] * 0.05 * 1.01)
+        self.assertAlmostEqual(result["contributions"][0]["contribution"], FUTURES["FNG"] * 0.05 * 1.01)
+
+    def test_quarterly_cutoffs_use_new_york_clock(self):
+        for cutoff, old, new in (("2026-12-18T14:30:00", "Z26", "H27"),
+                                 ("2027-03-19T13:30:00", "H27", "M27"),
+                                 ("2026-06-18T13:30:00", "M26", "U26"),
+                                 ("2027-09-17T13:30:00", "U27", "Z27")):
+            for delta, code in ((-1, old), (0, new), (1, new)):
+                now = utc(cutoff) + timedelta(seconds=delta)
+                self.assertEqual(qdii.front_contracts(now.astimezone(timezone(timedelta(hours=8)))),
+                                 (f"FNG{code}.NYB", f"SOX{code}.CME"))
+
+    def test_rollover_never_splices_quotes_or_reuses_expired_contract(self):
+        self.now = utc("2026-12-18T14:30:00")
+        self.baseline = utc("2026-12-17T14:30:00")
+        nav = {"date": "2026-12-17", "price": 2}
+        contracts = qdii.front_contracts(self.now)
+        for problem in ("ok", "wrong", "missing", "offline", "baseline", "fx", "holiday", "expired", "interval"):
+            with self.subTest(problem=problem):
+                def chart(symbol, *args):
+                    if symbol == "CNY=X":
+                        return {} if problem == "fx" else self.series(7, 7, "CNY")
+                    if symbol[:3] not in FUTURES or problem == "offline":
+                        return {}
+                    data = self.series(110 if symbol in contracts else 100, 111.1, "USD")
+                    if problem != "missing":
+                        data["meta"]["symbol"] = symbol if problem != "wrong" else symbol.replace("H27", "Z26")
+                    if problem == "baseline":
+                        data["timestamp"] = []
+                    if problem == "interval":
+                        data["meta"]["dataGranularity"] = "1h"
+                    if problem == "holiday":
+                        data["meta"]["regularMarketTime"] = int(observed.timestamp())
+                    return data
+
+                start = self.now - timedelta(seconds=int(problem == "expired"))
+                observed = utc("2026-12-25T15:00:00") if problem == "holiday" else self.now
+                result = _estimate(nav, start, chart, lambda _: ({}, "none"), clock=lambda: observed)
+                self.assertEqual(result["baselineDate"], nav["date"])
+                if problem == "ok":
+                    self.assertEqual([r["symbol"] for r in result["contributions"]], list(contracts))
+                    for row in result["contributions"]:
+                        self.assertAlmostEqual(row["changePct"], 1)
+                        self.assertAlmostEqual(row["contribution"], row["weight"] * .01)
+                else:
+                    self.assertFalse(result["contributions"])
+                    for symbol in qdii.front_contracts(start):
+                        self.assertTrue(any(item.startswith(symbol) for item in result["missing"]))
 
     def sox_hourly(self, day):
         def stamp(at):
@@ -301,7 +349,7 @@ class QdiiContributionTests(TestCase):
                 self.assertEqual(row["baselineTimestamp"], day + "T17:30:00+00:00")
                 self.assertEqual(row["baselineSource"], "Yahoo 小时收盘价替代基准")
                 self.assertEqual(row["timestamp"], self.now.isoformat())
-                self.assertAlmostEqual(row["contribution"], FUTURES["SOXZ26.CME"] * (9200 / 9082.5 - 1) * 1.01)
+                self.assertAlmostEqual(row["contribution"], FUTURES["SOX"] * (9200 / 9082.5 - 1) * 1.01)
 
     def test_sox_hourly_rejects_baseline_when_late_session_bars_are_missing(self):
         day = "2026-11-27"

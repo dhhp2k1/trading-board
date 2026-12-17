@@ -12,6 +12,7 @@ from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
 import alpaca_credentials
+import ecocal
 
 
 REPORT_DATE = "2026-09-30"
@@ -25,12 +26,7 @@ ASSETS = {
     "DRAM": (0.0294, "USD"), "SMH": (0.0132, "USD"),
 }
 REPORT_NAV = 3_506_349_027.79 + 8_337_640_923.22
-SOX_CONTRACT = "SOXZ26.CME"
-FUTURES_EXPIRY = date(2026, 12, 18)
-# CME published no daily settlement on Thanksgiving 2026 despite Globex trading.
-SOX_NO_SETTLEMENT = {date(2026, 11, 26)}
-FUTURES = {"FNGZ26.NYB": 391_340_291.46 / REPORT_NAV,
-           SOX_CONTRACT: 858_018_064.50 / REPORT_NAV}
+FUTURES = {"FNG": 391_340_291.46 / REPORT_NAV, "SOX": 858_018_064.50 / REPORT_NAV}
 FX = {"USD": "CNY=X", "KRW": "KRWCNY=X", "TWD": "TWDCNY=X"}
 RFC3339 = re.compile(r"(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.(\d{1,9}))?(Z|[+-]\d{2}:\d{2})")
 POOL = ThreadPoolExecutor(max_workers=16, thread_name_prefix="portfolio-qdii")
@@ -157,32 +153,67 @@ def _market_ratio(meta, close, anchor_end, now, live=None):
     return price / close, stamp, source
 
 
-def _sox_contract(result):
-    meta = result.get("meta") or {}
-    return meta.get("symbol") == SOX_CONTRACT and meta.get("currency") == "USD"
+def _settlement_day(day):
+    # The board calendar includes exceptional closures. Also cover recurring
+    # fixed holidays outside its published window, including June expiries.
+    if not ecocal._is_open("US", day):
+        return False
+    for month, number in ((1, 1), (6, 19), (7, 4), (12, 25)):
+        holiday = date(day.year, month, number)
+        observed = holiday + timedelta(days={5: -1, 6: 1}.get(holiday.weekday(), 0))
+        if day == observed:
+            return False
+    return day not in (ecocal._nth_weekday(day.year, 1, 0, 3),
+                       ecocal._nth_weekday(day.year, 2, 0, 3),
+                       ecocal._nth_weekday(day.year, 5, 0, -1),
+                       ecocal._nth_weekday(day.year, 9, 0, 1),
+                       ecocal._nth_weekday(day.year, 11, 3, 4))
 
 
-def _sox_history(chart, nav_date, now):
-    if nav_date in SOX_NO_SETTLEMENT or nav_date.weekday() >= 5:
+def front_contracts(now):
+    """ICE FNG and CME SOX expire at 09:30 ET on quarterly third Fridays."""
+    year = now.astimezone(timezone.utc).year
+    for y in (year, year + 1):
+        for month, code in zip((3, 6, 9, 12), "HMUZ"):
+            expiry = ecocal._nth_weekday(y, month, 4, 3)
+            while not _settlement_day(expiry):
+                expiry -= timedelta(days=1)
+            if now.timestamp() < ecocal._et(expiry, 9, 30):
+                suffix = f"{code}{y % 100:02d}"
+                return f"FNG{suffix}.NYB", f"SOX{suffix}.CME"
+
+
+def _ny_day(now):
+    utc = now.astimezone(timezone.utc)
+    return (utc + timedelta(hours=ecocal._us_offset(utc.date()))).date()
+
+
+def _contract(result, symbol):
+    meta = result.get("meta") if isinstance(result, dict) else None
+    return isinstance(meta, dict) and meta.get("symbol") == symbol and meta.get("currency") == "USD"
+
+
+def _sox_history(chart, nav_date, now, symbol):
+    if not _settlement_day(nav_date):
         return {}, {}
     try:
-        daily = chart(SOX_CONTRACT, "1mo", "1d")
+        daily = chart(symbol, "1mo", "1d") or {}
     except (OSError, ValueError, KeyError):
         daily = {}
-    if not _sox_contract(daily):
-        daily = {}
-    if (_daily_anchor(daily, nav_date) or not date.fromisoformat(REPORT_DATE) < nav_date < FUTURES_EXPIRY
+    if daily and (not _contract(daily, symbol) or daily["meta"].get("dataGranularity", "1d") != "1d"):
+        return {}, {}
+    if (_daily_anchor(daily, nav_date) or nav_date <= date.fromisoformat(REPORT_DATE)
             or nav_date > now.astimezone(timezone.utc).date()):
         return daily, {}
     try:
-        hourly = chart(SOX_CONTRACT, "1mo", "1h")
+        hourly = chart(symbol, "1mo", "1h")
     except (OSError, ValueError, KeyError):
         hourly = {}
     return daily, hourly
 
 
-def _sox_hourly_values(hourly, nav_date, now):
-    if not _sox_contract(hourly):
+def _sox_hourly_values(hourly, nav_date, now, symbol):
+    if not _contract(hourly, symbol):
         return None, None
     meta = hourly["meta"]
     periods = meta.get("tradingPeriods")
@@ -245,7 +276,7 @@ def estimate(code, confirmed, now, *, chart, clock=None):
     global _pending, _latest
     if code not in ESTIMATE_CODES or not confirmed or not positive(confirmed.get("price")):
         return None
-    key = confirmed["date"]
+    key = (confirmed["date"], front_contracts(now), _ny_day(now))
     with LOCK:
         for completed_key, (_, task) in list(_pending.items()):
             if not task.done():
@@ -288,17 +319,18 @@ def _estimate(confirmed, now, chart, overnight, *, clock=None):
     clock = clock if clock is not None else lambda: now
     nav_date = datetime.fromisoformat(confirmed["date"]).date()
     overnight_batch = POOL.submit(overnight, clock)
-    sox_history = POOL.submit(_sox_history, chart, nav_date, now)
-    symbols = [*ASSETS, *(symbol for symbol in FUTURES if symbol != SOX_CONTRACT), *FX.values()]
+    fng, sox = front_contracts(now)
+    sox_history = POOL.submit(_sox_history, chart, nav_date, now, sox)
+    symbols = [*ASSETS, fng, *FX.values()]
     futures = {symbol: POOL.submit(chart, symbol, "1mo", "1d") for symbol in symbols}
     data = {}
     for symbol, future in futures.items():
         try:
-            data[symbol] = future.result()
+            data[symbol] = future.result() or {}
         except (OSError, ValueError, KeyError):
             data[symbol] = {}
     live, overnight_status = overnight_batch.result()
-    data[SOX_CONTRACT], sox_hourly = sox_history.result()
+    data[sox], sox_hourly = sox_history.result()
     observed_at = clock()
     live = {symbol: quote for symbol, quote in live.items() if _fresh_overnight(quote[1], observed_at)}
     if not live and overnight_status in ("boats", "overnight"):
@@ -321,18 +353,31 @@ def _estimate(confirmed, now, chart, overnight, *, clock=None):
         })
     weight = sum(row["weight"] for row in contributions)
     usd = currency_values["USD"]
-    for symbol, notional in FUTURES.items():
-        local = market_values(data[symbol], "USD", nav_date, observed_at)
+    active = front_contracts(observed_at)
+    trading_day = _ny_day(observed_at)
+    for symbol in (fng, sox):
+        notional = FUTURES[symbol[:3]]
+        local = None
+        if _contract(data[symbol], symbol) and data[symbol]["meta"].get("dataGranularity", "1d") == "1d":
+            local = market_values(data[symbol], "USD", nav_date, observed_at)
         baseline_timestamp = None
-        if not local and symbol == SOX_CONTRACT and sox_hourly:
-            local, baseline_timestamp = _sox_hourly_values(sox_hourly, nav_date, observed_at)
-        if not local or not usd or observed_at.date() > FUTURES_EXPIRY:
+        if not local and symbol == sox and sox_hourly:
+            local, baseline_timestamp = _sox_hourly_values(sox_hourly, nav_date, observed_at, symbol)
+        if symbol not in active:
+            missing.append(f"{symbol}（合约已到期，等待新合约）")
+            continue
+        if (not local or not _settlement_day(nav_date)
+                or not _settlement_day(trading_day)):
             missing.append(f"{symbol}（期货合约或基准不可用）")
+            continue
+        if not usd:
+            missing.append(f"{symbol}（USD/CNY 缺报价或基准）")
             continue
         ratio, stamp, source = local
         fx_ratio, fx_stamp, _ = usd
         contributions.append({
             "symbol": symbol, "kind": "futures", "weight": notional,
+            "changePct": (ratio - 1) * 100,
             "contribution": notional * (ratio - 1) * fx_ratio,
             "timestamp": stamp.isoformat(), "fxTimestamp": fx_stamp.isoformat(), "source": source,
             **({"baselineSource": "Yahoo 小时收盘价替代基准",
