@@ -28,9 +28,9 @@ import http_pool
 import quote_provider
 
 # 版本戳：每次发版改这里。顶栏会显示，桌面启动器也用它判断后台跑的是不是旧版本
-VERSION = "0.8.67"
+VERSION = "0.8.68"
 CHANNEL = "next"
-BUILD = "2026-12-17 17:58"
+BUILD = "2026-12-19 14:56"
 
 PORT = int(os.environ.get("BOARD_PORT", "8765"))
 ROOT = os.path.dirname(os.path.abspath(__file__))
