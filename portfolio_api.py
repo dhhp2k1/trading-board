@@ -52,6 +52,7 @@ def read(path, *, get_quotes, http_get, yahoo_chart):
         from portfolio_snapshot import summarize
         from portfolio_series import record
         now = datetime.now(BJ)
+        ledger.process_subscriptions(now.replace(tzinfo=None), http_get)
 
         def value(snapshot, data):
             market = fetch(snapshot["holdings"], now=now)["valuations"]
@@ -72,6 +73,6 @@ def write(path, payload):
     if resource == "reconcile":
         from portfolio_reconcile import reconcile
         return reconcile(Ledger(), payload)
-    if resource not in ("holdings", "transactions", "calibrations", "targets", "dca", "preferences", "import"):
+    if resource not in ("holdings", "subscriptions", "transactions", "calibrations", "targets", "dca", "preferences", "import"):
         raise KeyError(path)
     return Ledger().mutate(resource, payload)

@@ -482,6 +482,7 @@ function useSnapshot(data, loadPreferences = false, keepForms = false) {
     holdings: asArray(snapshot.holdings),
     transactions: asArray(snapshot.transactions),
     dcaPlans: asArray(snapshot.dcaPlans),
+    subscriptions: asArray(snapshot.subscriptions),
     targetWeights: asRecord(snapshot.targetWeights),
     dcaExecutedMonth: snapshot.dcaExecutedMonth ?? 0,
     valuations: asRecord(snapshot.valuations),
@@ -1574,7 +1575,8 @@ function renderUpcomingDcaFeed() {
 // ------------------------------------------------------------------------
 // 8. DRAWER 1: 持仓详情与快捷配置抽屉 (概览 / 定投设置 / 账本与校准)
 // ------------------------------------------------------------------------
-function openHoldingDrawer(holdingId, tab = 'overview') {
+function openHoldingDrawer(holdingId, tab = 'overview', planId = null) {
+  state.editingDcaId = planId;
   state.selectedHoldingId = holdingId;
   state.holdingDrawerTab = tab;
   openDrawer('holding');
@@ -1585,7 +1587,7 @@ function renderHoldingDrawer(liveRefresh = false) {
   const h = state.holdings.find(x => x.id === state.selectedHoldingId);
   if (!h) return;
   const m = getHoldingMetrics(h);
-  const dca = state.dcaPlans.find(p => p.holdingId === h.id);
+  const dca = state.dcaPlans.find(p => p.holdingId === h.id && (!state.editingDcaId || p.id === state.editingDcaId));
   const txs = state.transactions.filter(t => t.holdingId === h.id);
 
   let tabBody = '';
@@ -1656,7 +1658,7 @@ function renderHoldingDrawer(liveRefresh = false) {
         <div class="flex items-center justify-between p-3 rounded-lg subtle-bg">
           <div>
             <div class="font-medium">启用该标的定投计划</div>
-            <div class="text-[11px] text-faint mt-0.5">开启后将同步计入本月定投进度与扣款预告</div>
+            <div class="text-[11px] text-faint mt-0.5">暂停后保留已发生的记录</div>
           </div>
           <input id="hdca-active" type="checkbox" ${active ? 'checked' : ''} class="w-4 h-4 accent-[var(--accent)]" />
         </div>
@@ -1688,8 +1690,8 @@ function renderHoldingDrawer(liveRefresh = false) {
             </select>
           </div>
         </div>
-        ${state.demo ? '' : `<label class="block text-muted">计划起始日期和时间（选填）
-          <input id="hdca-next" type="datetime-local" class="field-input w-full rounded-lg px-3 py-2" value="${escapeHtml(dca?.anchorDate && dca?.planTime ? dca.anchorDate + 'T' + dca.planTime : (dca?.nextDate || '').replace(' ', 'T'))}">
+        ${state.demo ? '' : `${bookingFields('hdca', dca)}<label class="block text-muted">计划起始日期和时间（北京）
+          <input id="hdca-next" type="datetime-local" required class="field-input w-full rounded-lg px-3 py-2" value="${escapeHtml(dca?.anchorDate && dca?.planTime ? dca.anchorDate + 'T' + dca.planTime : (dca?.nextDate || '').replace(' ', 'T'))}">
         </label>`}
         <button type="submit" class="w-full py-2 rounded-lg font-medium btn-ink">保存定投设置</button>
       </form>
@@ -1813,7 +1815,7 @@ function renderHoldingDrawer(liveRefresh = false) {
 }
 
 // ------------------------------------------------------------------------
-// 9. DRAWER 2: 全局定投调度抽屉
+// 9. DRAWER 2: 定投计划抽屉
 // ------------------------------------------------------------------------
 function openDcaDrawer() {
   openDrawer('dca');
@@ -1837,8 +1839,8 @@ function renderDcaDrawer() {
   document.getElementById('drawer-dca-content').innerHTML = `
     <div class="p-4 border-b border-hair flex items-center justify-between">
       <div>
-        <h3 class="text-base font-semibold">全局定投调度</h3>
-        <p class="text-xs text-faint mt-0.5">统一管理场内外定投计划与月度现金流分配</p>
+        <h3 class="text-base font-semibold">定投计划</h3>
+        <p class="text-xs text-faint mt-0.5">场内仅提醒，场外可开启本地模拟记账</p>
       </div>
       <button onclick="closeAllDrawers()" class="btn-outline p-1.5 rounded-lg text-xs">✕</button>
     </div>
@@ -1906,13 +1908,14 @@ function renderDcaDrawer() {
               <option value="低估加码 +30%">低估加码 +30%</option>
             </select>
           </div>
-          ${state.demo ? '' : `<label class="block text-muted">计划起始日期和时间（选填）
-            <input id="ndca-next" type="datetime-local" class="field-input w-full rounded-lg px-3 py-2">
+          ${state.demo ? '' : `${bookingFields('ndca', null)}<label class="block text-muted">计划起始日期和时间（北京）
+            <input id="ndca-next" type="datetime-local" required class="field-input w-full rounded-lg px-3 py-2">
           </label>`}
           <button type="submit" class="w-full py-2 rounded-lg font-medium btn-ink">创建并启用</button>
         </form>
       ` : ''}
 
+      ${subscriptionLog()}
       <!-- Plans List -->
       <div class="space-y-2.5">
         ${state.dcaPlans.map(p => {
@@ -1936,9 +1939,10 @@ function renderDcaDrawer() {
                 </button>
               </div>
               <div class="flex items-center justify-between pt-2 border-t border-hair text-[11px]">
-                <span class="mono text-faint">下次扣款：${escapeHtml(p.nextDate)}</span>
+                <span class="mono text-faint">${p.autoBook ? "自动模拟" : "仅提醒"} · ${escapeHtml(p.nextDate)}</span>
                 <div class="flex items-center gap-2">
-                  <button onclick="openHoldingDrawer(${eventArg(h.id)}, 'dca')" class="text-accent hover:underline">编辑</button>
+                  <button onclick="openHoldingDrawer(${eventArg(h.id)}, 'dca', ${eventArg(p.id)})" class="text-accent hover:underline">编辑</button>
+                  ${p.active ? `<button onclick="toggleSkipDca(${eventArg(p.id)})">${p.skipped ? '恢复本期' : '跳过本期'}</button>` : ''}
                   <button onclick="deleteDcaPlan(${eventArg(p.id)})" class="text-faint hover:text-up">删除</button>
                 </div>
               </div>
@@ -1998,7 +2002,7 @@ function renderLedgerDrawer() {
                 <input id="new-name" type="text" required placeholder="标的名称 (如 沪深300ETF)" class="field-input rounded-lg px-2.5 py-1.5" />
               </div>
               <div class="grid grid-cols-3 gap-2">
-                <select id="new-channel" onchange="document.getElementById('new-free-days')?.toggleAttribute('hidden', this.value !== '场外')" class="field-input rounded-lg px-2 py-1.5">
+                <select id="new-channel" onchange="updateLedgerAction(document.getElementById('ltx-action').value); document.getElementById('new-free-days')?.toggleAttribute('hidden', this.value !== '场外')" class="field-input rounded-lg px-2 py-1.5">
                   <option value="场内">场内 ETF</option>
                   <option value="场外">场外基金</option>
                 </select>
@@ -2016,7 +2020,14 @@ function renderLedgerDrawer() {
           `}
         </div>
 
-        <div class="grid grid-cols-3 gap-2.5">
+        <div id="amount-box" hidden>
+          <div class="grid grid-cols-2 gap-3">
+            <label>含费申购金额（元）<input id="ltx-amount" type="number" min="0.01" step="0.01" class="field-input w-full rounded-lg px-3 py-2"></label>
+            <label>申购费率 %<input id="ltx-rate" type="number" min="0" step="any" value="0" class="field-input w-full rounded-lg px-3 py-2"></label>
+          </div>
+          <p class="text-muted mt-2">按实际申购日填写。等待该份额净值期间不计入持仓，仅本地记账。</p>
+        </div>
+        <div id="trade-box" class="grid grid-cols-3 gap-2.5">
           <div>
             <label class="block text-muted mb-1">份额</label>
             <input id="ltx-shares" type="number" step="any" required placeholder="1000" class="field-input mono w-full rounded-lg px-2.5 py-2" />
@@ -2037,7 +2048,7 @@ function renderLedgerDrawer() {
         </div>
 
         ${state.demo ? '' : `<div class="space-y-2">
-          <label id="ltx-dca-label" class="block text-muted" hidden>计入定投计划（选填）
+          <label id="ltx-dca-label" class="block text-muted" hidden>交易归属
             <select id="ltx-dca" class="field-input w-full rounded-lg px-2 py-1.5">
             </select>
           </label>
@@ -2083,7 +2094,7 @@ function renderLedgerDrawer() {
                 </div>
                 <div class="flex items-center gap-3 shrink-0">
                   <div class="mono text-right font-medium">${fmtMoney(t.amount)}</div>
-                  <button onclick="deleteTransaction(${eventArg(t.id)})" class="text-faint hover:text-up text-[11px]">删除</button>
+                  ${state.subscriptions?.some(o => o.id === t.id) ? '' : `<button onclick="deleteTransaction(${eventArg(t.id)})" class="text-faint hover:text-up text-[11px]">删除</button>`}
                 </div>
               </div>
             `;
@@ -2096,8 +2107,8 @@ function renderLedgerDrawer() {
   document.getElementById('drawer-ledger-content').innerHTML = `
     <div class="p-4 border-b border-hair flex items-center justify-between">
       <div>
-        <h3 class="text-base font-semibold">手动账本与校准</h3>
-        <p class="text-xs text-faint mt-0.5">记账入库、新增标的或导出完整 JSON 供金融 Agent 对接</p>
+        <h3 class="text-base font-semibold">记一笔</h3>
+        <p class="text-xs text-faint mt-0.5">场内按成交记账，场外按申购金额等待净值</p>
       </div>
       <button onclick="closeAllDrawers()" class="btn-outline p-1.5 rounded-lg text-xs">✕</button>
     </div>
@@ -2109,7 +2120,7 @@ function renderLedgerDrawer() {
       </div>
     </div>
 
-    <div class="p-4 flex-1 overflow-y-auto">${body}</div>
+    <div class="p-4 flex-1 overflow-y-auto">${state.ledgerDrawerTab === 'log' ? subscriptionLog() : ''}${body}</div>
 
     <div class="p-3.5 border-t border-hair subtle-bg/60 flex items-center justify-between gap-2 text-xs">
       <button onclick="exportLedgerJson()" class="btn-outline px-3 py-1.5 rounded-lg font-medium">导出账本 JSON</button>
@@ -2248,7 +2259,7 @@ function toggleSkipDca(id) {
   const p = state.dcaPlans.find(x => x.id === id);
   if (!p) return;
   if (!state.demo) {
-    persist('dca', { id, skipped: !p.skipped, skipFor: p.nextDate }, p.skipped ? '已恢复本期提醒' : '已跳过本期提醒');
+    persist('dca', { id, skipped: !p.skipped, skipFor: p.nextDate }, p.skipped ? '已恢复本期' : '已跳过本期');
     return;
   }
   p.skipped = !p.skipped;
@@ -2287,10 +2298,10 @@ function saveHoldingDca(e, holdingId) {
   const amount = Number(document.getElementById('hdca-amount').value);
   const strategy = document.getElementById('hdca-strategy').value;
 
-  let existing = state.dcaPlans.find(p => p.holdingId === holdingId);
+  let existing = state.dcaPlans.find(p => p.holdingId === holdingId && (!state.editingDcaId || p.id === state.editingDcaId));
   if (!state.demo) {
     const nextDate = document.getElementById('hdca-next').value;
-    persist('dca', { id: existing?.id, holdingId, freq, dayLabel, amount, strategy, active, nextDate }, '定投计划已保存');
+    persist('dca', { id: existing?.id, holdingId, freq, dayLabel, amount, strategy, active, nextDate, ...bookingValues('hdca') }, '定投计划已保存');
     return;
   }
   if (existing) {
@@ -2376,7 +2387,7 @@ function createDcaPlan(e) {
 
   if (!state.demo) {
     const nextDate = document.getElementById('ndca-next')?.value || '';
-    persist('dca', { holdingId, freq, dayLabel, amount, strategy, active: true, nextDate }, '已创建定投计划', () => { state.showNewDcaForm = false; });
+    persist('dca', { holdingId, freq, dayLabel, amount, strategy, active: true, nextDate, ...bookingValues('ndca') }, '已创建定投计划', () => { state.showNewDcaForm = false; });
     return;
   }
   state.dcaPlans.push({
@@ -2432,20 +2443,111 @@ function updateLedgerAction(action) {
   document.getElementById('ltx-price-label').textContent = snapshot ? '平均成本' : '成交价 / 净值';
   document.getElementById('ltx-submit').textContent = snapshot ? '保存持仓快照' : '确认入账并更新持仓';
   const holdingId = document.getElementById('ltx-holding')?.value;
+  const channel = state.ledgerAddNewAsset ? document.getElementById('new-channel')?.value
+    : state.holdings.find(h => h.id === holdingId)?.channel;
+  const amountMode = action === '买入' && channel === '场外';
+  document.getElementById('amount-box').hidden = !amountMode;
+  document.getElementById('trade-box').className = amountMode ? 'hidden' : 'grid grid-cols-3 gap-2.5';
+  for (const key of ['amount','rate']) {
+    document.getElementById('ltx-' + key).required = amountMode;
+    document.getElementById('ltx-' + key).disabled = !amountMode;
+  }
+  for (const key of ['shares','price']) document.getElementById('ltx-' + key).disabled = amountMode;
+  if (amountMode) {
+    document.getElementById('ltx-date-label').textContent = '实际申购日';
+    document.getElementById('ltx-submit').textContent = '记录场外申购';
+  }
   const plans = action === '买入' && holdingId ? state.dcaPlans.filter(p => p.holdingId === holdingId) : [];
   const select = document.getElementById('ltx-dca');
   const selected = select.value;
-  select.innerHTML = '<option value="">普通交易</option>' + plans.map(p =>
+  select.innerHTML = (amountMode ? '<option value="">独立加仓（不抵扣定投）</option>' : '<option value="">普通交易</option>') + plans.map(p =>
     `<option value="${escapeHtml(p.id)}">${escapeHtml(p.freq)}${escapeHtml(p.dayLabel)} · ${fmtMoney(p.amount)}</option>`
   ).join('');
   select.value = plans.some(p => p.id === selected) ? selected : '';
-  select.disabled = plans.length === 0;
+  select.disabled = !amountMode && plans.length === 0;
   document.getElementById('ltx-dca-label').hidden = select.disabled;
-  document.getElementById('ltx-fee').disabled = snapshot;
+  document.getElementById('ltx-fee').disabled = snapshot || amountMode;
   document.getElementById('ltx-shares').min = snapshot ? '0' : '';
   document.getElementById('ltx-price').min = snapshot ? '0' : '';
   document.getElementById('ltx-fee-free-label').hidden = !snapshot;
   document.getElementById('ltx-lot-date-label').hidden = !snapshot;
+}
+
+// Strip insignificant zeros without rounding the fee rate through binary floats.
+function decimalKey(value) {
+  const raw = String(value);
+  const match = /^(\d*)(?:\.(\d*))?(?:e([+-]?\d+))?$/i.exec(raw);
+  if (!match || Math.abs(Number(match[3] || 0)) > 100) return raw;
+  const digits = match[1] + (match[2] || '');
+  const dot = match[1].length + Number(match[3] || 0);
+  const whole = dot <= 0 ? '0' : digits.padEnd(dot, '0').slice(0, dot);
+  const fraction = ('0'.repeat(Math.max(0, -dot)) + digits.slice(Math.max(0, dot))).replace(/0+$/, '');
+  return (whole.replace(/^0+/, '') || '0') + (fraction ? '.' + fraction : '');
+}
+
+async function orderKey(payload) {
+  const bytes = new TextEncoder().encode(JSON.stringify(payload));
+  const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
+  return 'portfolio.unconfirmed.' + Array.from(digest, n => n.toString(16).padStart(2, '0')).join('');
+}
+
+let submittingOrder = false;
+async function submitSubscription(payload) {
+  if (submittingOrder || pendingWrite) return;
+  submittingOrder = true;
+  try {
+    let key, legacyKey;
+    if (payload.independent) {
+      const amount = decimalKey(payload.amount);
+      const feeRate = decimalKey(payload.feeRate);
+      key = await orderKey({...payload, amount, feeRate});
+      legacyKey = await orderKey(payload);
+      let id = localStorage.getItem(key) || localStorage.getItem(legacyKey);
+      // A new port or cleared storage loses local IDs. Check the ledger before
+      // issuing a new one and bind the decision to this exact revision.
+      const ledger = unwrapSnapshot(await portfolioApi.call(''));
+      const holding = ledger.holdings.find(h => payload.asset
+        ? h.channel === '场外' && h.code === payload.asset.code && (h.account || '') === (payload.asset.account || '')
+        : h.id === payload.holdingId);
+      const matches = asArray(ledger.subscriptions).filter(o => o.independent &&
+        o.holdingId === holding?.id && o.date === payload.date && decimalKey(o.amount) === amount);
+      for (const o of matches) {
+        if (id) break;
+        if (!o.requestId || decimalKey(o.feeRate) !== feeRate || o.note !== payload.note) continue;
+        const oldKey = await orderKey({...payload, amount:o.amount, feeRate:o.feeRate});
+        if (localStorage.getItem(oldKey) === o.requestId) {
+          legacyKey = oldKey;
+          id = o.requestId;
+          break;
+        }
+      }
+      const replay = id && matches.some(o => o.requestId === id);
+      if (!replay && matches.length) {
+        const lines = matches.slice(-4).map(o =>
+          `费率 ${o.feeRate}% · ${o.reason} · ${o.id.slice(-6)}`).join('\n');
+        if (!confirm(`${holding.account || '默认账户'} · ${holding.code} · ${payload.date} 已有 ${matches.length} 笔 ${amount} 元独立申购。\n${lines}\n确定另记一笔新单？取消可查看已有流水。`)) {
+          state.ledgerDrawerTab = 'log';
+          await refreshSnapshot();
+          renderLedgerDrawer();
+          return;
+        }
+      }
+      if (!replay) payload.revision = ledger.revision;
+      payload.requestId = id || crypto.randomUUID();
+      localStorage.setItem(key, payload.requestId);
+    }
+    await persist('subscriptions', payload, '已记录申购', () => {
+      if (key) {
+        localStorage.removeItem(key);
+        localStorage.removeItem(legacyKey);
+      }
+      state.ledgerDrawerTab = 'log';
+    });
+  } catch (error) {
+    showToast(error.message || '无法核对申购，请检查本地存储后重试');
+  } finally {
+    submittingOrder = false;
+  }
 }
 
 function submitLedgerTx(e) {
@@ -2486,6 +2588,17 @@ function submitLedgerTx(e) {
     const dca = document.getElementById('ltx-dca');
     const dcaPlanId = dca.disabled ? '' : dca.value;
     if (action === '买入' && dcaPlanId) payload.dcaPlanId = dcaPlanId;
+    if (!document.getElementById('amount-box').hidden) {
+      // Hidden exchange-trade inputs must not change a retry's identity.
+      delete payload.shares;
+      delete payload.price;
+      delete payload.fee;
+      payload.independent = !dcaPlanId;
+      payload.amount = document.getElementById('ltx-amount').value;
+      payload.feeRate = document.getElementById('ltx-rate').value;
+      submitSubscription(payload);
+      return;
+    }
     persist('transactions', payload, '交易已入账，持仓与成本已同步', () => { state.ledgerDrawerTab = 'log'; });
     return;
   }
@@ -2703,3 +2816,42 @@ refreshSnapshot();
 setInterval(() => {
   if (canAutoValue()) refreshValuations();
 }, 15_000);
+
+function bookingFields(prefix, plan) {
+  return `<div class="p-3 rounded-lg subtle-bg space-y-2">
+    <label class="block"><input id="${prefix}-auto" type="checkbox" ${plan?.autoBook ? 'checked' : ''}> 到期自动记账（场外普通定额）</label>
+    <label class="block">申购费率 % <input id="${prefix}-rate" type="number" min="0" step="any" required value="${escapeHtml(String(plan?.feeRate || 0))}" class="field-input mono rounded-lg px-2 py-1.5"></label>
+    <p class="text-muted">仅本地推定，不下单、不扣款。北京时间 15:00 前执行，变更仅影响未来。</p>
+  </div>`;
+}
+
+function bookingValues(prefix) {
+  return { autoBook: document.getElementById(prefix + '-auto').checked,
+    feeRate: document.getElementById(prefix + '-rate').value };
+}
+
+function subscriptionLog() {
+  if (state.demo || !state.subscriptions?.length) return '';
+  return `<section class="space-y-2 text-xs"><strong>场外申购 · 本地模拟</strong>${[...state.subscriptions].reverse().map(o =>
+    `<div class="rounded-lg subtle-bg p-3 space-y-1">
+      <div class="flex justify-between"><span>${escapeHtml(o.date)} · ${escapeHtml(o.code)} · ${escapeHtml(state.holdings.find(h => h.id === o.holdingId)?.account || '默认账户')} · ${o.status === 'skipped' ? '定投' : o.inferred ? '推定执行' : o.independent ? '独立加仓' : o.dcaPlanId ? '计划关联' : '手工未标归属'}</span>${fmtMoney(Number(o.amount))}</div>
+      <div class="flex justify-between text-muted"><span>${({pending:'在途',exception:'异常',posted:'确认',failed:'撤销',skipped:'跳过'})[o.status]} · ${escapeHtml(o.reason)}</span>
+      ${['pending','exception'].includes(o.status) ? `<button class="text-accent" onclick="verifyOrder(${eventArg(o.id)})">凭证核实</button>` : ''}
+      ${o.retryable && o.status === 'exception' ? `<button onclick="persist('subscriptions',{action:'retry',id:${eventArg(o.id)}},'已请求原日净值')">重查原日</button>` : ''}
+      ${['pending','exception','posted'].includes(o.status) ? `<button class="text-up" onclick="failOrder(${eventArg(o.id)})">扣款失败 · 撤销</button>` : ''}</div>
+    </div>`).join('')}</section>`;
+}
+
+function failOrder(id) {
+  if (confirm('撤销该笔模拟申购？本期将不再补记。')) persist('subscriptions', {id, action:'fail'}, '已撤销');
+}
+
+function verifyOrder(id) {
+  const order = state.subscriptions.find(o => o.id === id);
+  if (!order) return;
+  const {code, date} = order;
+  const price = prompt(`${code} · ${date} · ${fmtMoney(Number(order.amount))}。请核对该笔确已成交且未重复，填写原申购日确认净值（不可用最新净值）。`);
+  if (!price) return;
+  const receipt = prompt('填写成交凭证说明（仅本地保存）。确认后将按该净值入账。');
+  if (receipt?.trim()) persist('subscriptions', {action:'verify', id, code, date, price, receipt}, '已提交凭证核实');
+}

@@ -870,3 +870,20 @@ test('建信 A/C holdings rows show split-anchored references without changing c
   run("state.valuations['class-c'].estimateDetails = { partial: true, overnightStatus: 'refreshing' };");
   assert.match(table(), /参考净值计算中/);
 });
+
+test('grouping falls back when exposure has no index helper', () => {
+  const run = cockpit();
+  assert.equal(run("const portfolioExposure = {}; holdingGroupKey({id:'h', underlyingId:'fund'})"), 'fund');
+});
+
+test('OTC purchases explicitly separate independent adds and linked plans', () => {
+  const run = cockpit();
+  run(`state.holdings=[{id:'h', channel:'场外'}];
+       state.dcaPlans=[{id:'p', holdingId:'h', amount:100, freq:'每周', dayLabel:'周三'}];
+       document.getElementById('ltx-holding').value='h';
+       updateLedgerAction('买入');`);
+  const select = run("document.getElementById('ltx-dca')");
+  assert.match(select.innerHTML, /独立加仓/);
+  assert.match(select.innerHTML, /value="p"/);
+  assert.equal(select.disabled, false);
+});

@@ -1,5 +1,6 @@
 """Local portfolio storage and deterministic FIFO replay."""
 
+import hashlib
 import json
 import os
 import re
@@ -7,7 +8,7 @@ import sqlite3
 from calendar import monthrange
 from contextlib import closing
 from datetime import date, datetime, time, timedelta, timezone
-from decimal import Decimal, InvalidOperation, localcontext
+from decimal import Decimal, ROUND_HALF_UP, InvalidOperation, localcontext
 from pathlib import Path
 from uuid import uuid4
 
@@ -115,6 +116,15 @@ def day(value):
         raise ValueError("日期无效") from None
 
 
+def request_hash(body):
+    return hashlib.sha256(json.dumps(body, sort_keys=True, allow_nan=False).encode()).hexdigest()
+
+
+def decimal_key(value):
+    # Preserve all significant digits without Decimal.normalize context rounding.
+    return format(value, "f").rstrip("0").rstrip(".") if value and value.as_tuple().exponent < 0 else str(int(value))
+
+
 def required_text(value, label):
     if not isinstance(value, str) or not value.strip():
         raise ValueError(f"缺少{label}")
@@ -209,7 +219,7 @@ class Ledger:
 
     def _read(self, connection):
         data = {collection: {} for collection in COLLECTIONS}
-        data.update(revision=0, targetWeights={}, preferences={})
+        data.update(subscriptions={}, revision=0, targetWeights={}, preferences={})
         for collection, identifier, raw in connection.execute(
             "SELECT collection, id, value FROM portfolio_records ORDER BY rowid"
         ):
@@ -250,7 +260,7 @@ class Ledger:
         connection.executemany(
             """INSERT INTO portfolio_settings VALUES (?, ?)
                ON CONFLICT(name) DO UPDATE SET value = excluded.value""",
-            ((name, dump(data[name])) for name in ("revision", "targetWeights", "preferences")),
+            ((name, dump(data[name])) for name in ("revision", "targetWeights", "preferences", "subscriptions")),
         )
 
     def _capture(self):
@@ -293,6 +303,27 @@ class Ledger:
             connection.execute("BEGIN IMMEDIATE")
             data = self._read(connection)
             revision = data["revision"]
+            request_id = None
+            if resource == "subscriptions" and "requestId" in payload:
+                request_id = required_text(payload["requestId"], "独立申购提交编号")
+                if len(request_id) > 128 or payload.get("independent") is not True or payload.get("action") not in (None, "买入"):
+                    raise ValueError("提交编号仅适用于独立申购")
+                # Check before revision and asset mutation. A lost response may be replayed
+                # after settlement or cancellation, even from another process.
+                body = {k: v for k, v in payload.items() if k != "revision"}
+                amount = decimal(body.get("amount"), "申购金额", positive=True)
+                rate = self._rate(body)
+                fingerprint = request_hash(dict(body, amount=decimal_key(amount), feeRate=decimal_key(rate)))
+                for order in data["subscriptions"].values():
+                    if order.get("requestId") == request_id:
+                        if order.get("requestHash") != fingerprint:
+                            # a1f0c38 hashed raw inputs. Its stored Decimal strings retain
+                            # the original trailing zeros used by the browser.
+                            legacy = dict(body, amount=order["amount"], feeRate=order["feeRate"])
+                            if (amount != Decimal(order["amount"]) or rate != Decimal(order["feeRate"])
+                                    or order["requestHash"] not in (request_hash(body), request_hash(legacy))):
+                                raise RevisionConflict("该提交编号已用于其他申购内容")
+                        return public(self._snapshot(data))
             expected = payload.get("revision")
             if resource == "import" and expected is None:
                 raise ValueError("请先预览导入数据")
@@ -301,6 +332,11 @@ class Ledger:
             if resource == "import":
                 data, _ = self._import(payload["data"] if "data" in payload else payload)
                 connection.execute("DELETE FROM portfolio_records")
+            elif resource == "subscriptions":
+                before = len(data["transactions"])
+                order = self._subscribe(data, payload)
+                if request_id:
+                    order.update(requestId=request_id, requestHash=fingerprint)
             elif resource == "transactions":
                 self._transaction(data, payload)
             elif resource == "calibrations":
@@ -308,6 +344,7 @@ class Ledger:
             elif resource == "holdings":
                 self._edit_holding(data, payload)
             elif resource == "dca":
+                self._accrue(data, beijing_now())
                 self._dca(data, payload)
             elif resource == "targets":
                 data["targetWeights"] = self._targets(
@@ -323,7 +360,7 @@ class Ledger:
             snapshot = self._snapshot(data)
             self._write(connection, data, reset_series=resource in (
                 "import", "transactions", "calibrations", "holdings",
-            ))
+            ) or (resource == "subscriptions" and before != len(data["transactions"])))
         return public(snapshot)
 
     def _preview_revision(self):
@@ -398,6 +435,10 @@ class Ledger:
             for other in assets.values()
         ):
             raise ValueError("同一账户和渠道的标的重复")
+        if any(existing.get(k) != asset.get(k) for k in ("code", "channel", "account", "symbol")) and (
+                any(o["holdingId"] == asset["id"] for o in data.get("subscriptions", {}).values())
+                or any(p["holdingId"] == asset["id"] and p.get("autoBook") for p in data["dcaPlans"].values())):
+            raise ValueError("已有申购或自动计划，请使用原账户及份额代码")
         assets[asset["id"]] = asset
         return asset
 
@@ -419,6 +460,8 @@ class Ledger:
         rows = data["transactions"]
         identifier = required_text(payload.get("id") or uuid4().hex, "成交编号")
         old = rows.get(identifier, {})
+        if identifier in data.get("subscriptions", {}):
+            raise ValueError("请从申购记录撤销")
         if payload.get("action") == "delete":
             if not old:
                 raise ValueError("成交记录不存在")
@@ -464,6 +507,8 @@ class Ledger:
                 if not plan or plan["holdingId"] != asset["id"] or side != "buy":
                     raise ValueError("定投计划必须匹配买入持仓")
             rows[identifier]["dcaPlanId"] = plan_id
+        if not imported and not archived and action == "买入" and asset["channel"] == "场外":
+            self._check_duplicate(data, rows[identifier], identifier)
         self._set_fee_free(rows[identifier], fields)
 
     def _edit_holding(self, data, payload):
@@ -564,7 +609,7 @@ class Ledger:
                 raise ValueError("计划时间格式应为 HH:MM")
         else:
             plan_time = seed.time().isoformat(timespec="minutes") if seed else stored_time
-        for key in ("active", "skipped"):
+        for key in ("active", "skipped", "autoBook"):
             if key in fields and not isinstance(fields[key], bool):
                 raise ValueError("定投状态必须为布尔值")
         plan = {
@@ -575,6 +620,18 @@ class Ledger:
             "active": fields.get("active", True),
             "anchorDate": anchor.isoformat(), "planTime": plan_time,
         }
+        plan["autoBook"] = not imported and fields.get("autoBook", False)
+        plan["feeRate"] = str(self._rate(fields))
+        if old and old["holdingId"] != asset["id"] and (plan["autoBook"] or old.get("autoBook")):
+            raise ValueError("更换自动定投标的请新建计划")
+        if plan["autoBook"]:
+            self._fund_code(asset)
+            if plan["strategy"] != "普通定额":
+                raise ValueError("自动记账仅支持普通定额")
+            if plan["amount"] != plan["amount"].quantize(Decimal(".01")):
+                raise ValueError("申购金额精确到分")
+            if plan["active"]:
+                plan["cursor"] = next_occurrence(plan, now)
         occurrence = next_occurrence(plan, now)
         if payload.get("skipFor") is not None and payload["skipFor"] != occurrence:
             raise RevisionConflict("本期计划已更新，请刷新后重试")
@@ -706,7 +763,8 @@ class Ledger:
         with localcontext() as context:
             context.prec = 100
             executed = sum((
-                row["amount"] for row in transactions
+                (row["amount"] + row["fee"] if row["id"] in data.get("subscriptions", {}) else row["amount"])
+                for row in transactions
                 if row["side"] == "buy" and row.get("dcaPlanId")
                 and row["date"].startswith(current_month) and row["date"] <= current_day.isoformat()
             ), ZERO)
@@ -719,7 +777,7 @@ class Ledger:
             })
         snapshot = {
             "revision": data["revision"], "holdings": holdings, "transactions": transactions,
-            "dcaPlans": plans,
+            "dcaPlans": plans, "subscriptions": list(data.get("subscriptions", {}).values()),
             "targetWeights": data["targetWeights"], "preferences": data["preferences"],
             "lots": remaining_lots, "dcaExecutedMonth": executed,
         }
@@ -818,6 +876,33 @@ class Ledger:
         for row in self._import_rows(document, "dcaPlans"):
             self._import_reference(data, row)
             self._dca(data, row, imported=True)
+        data["subscriptions"] = {}
+        if native:
+            for row in self._import_rows(document, "subscriptions"):
+                self._import_reference(data, row)
+                if (row.get("status") not in ("pending", "posted", "failed", "exception", "skipped")
+                        or row.get("code") != self._fund_code(data["assets"][row["holdingId"]])
+                        or (row["status"] == "posted") != (row["id"] in data["transactions"])):
+                    raise ValueError("申购记录无效")
+                day(row["date"])
+                amount = decimal(row["amount"], "申购金额", positive=True)
+                tx = data["transactions"].get(row["id"])
+                if tx and (tx["side"] != "buy" or tx["holdingId"] != row["holdingId"]
+                           or tx["date"] != row["date"] or tx["amount"] + tx["fee"] != amount):
+                    raise ValueError("申购记录与成交不符")
+                self._rate(row)
+                if not isinstance(row.get("inferred"), bool) or not isinstance(row.get("note"), str):
+                    raise ValueError("申购记录来源无效")
+                required_text(row.get("reason"), "申购状态说明")
+                if "dcaPlanId" not in row:
+                    raise ValueError("申购记录缺少计划字段")
+                row["amount"] = str(amount)
+                if "requestId" in row:
+                    key = required_text(row["requestId"], "独立申购提交编号")
+                    if (not row.get("independent") or not re.fullmatch("[0-9a-f]{64}", str(row.get("requestHash")))
+                            or any(o.get("requestId") == key for o in data["subscriptions"].values())):
+                        raise ValueError("独立申购提交编号无效或重复")
+                data["subscriptions"][row["id"]] = row
         return data, warnings
 
     @staticmethod
@@ -825,3 +910,210 @@ class Ledger:
         identifier = required_text(row.get("holdingId"), "持仓编号")
         if row.get("action") == "delete" or identifier not in data["assets"]:
             raise ValueError("导入记录引用了无效的持仓")
+
+    @staticmethod
+    def _rate(fields):
+        rate = decimal(fields.get("feeRate", 0), "申购费率")
+        if rate >= 100:
+            raise ValueError("费率须小于 100%")
+        return rate
+
+    @staticmethod
+    def _fund_code(asset):
+        if asset["channel"] != "场外" or not re.fullmatch("[0-9]{6}", asset["code"]):
+            raise ValueError("请使用场外份额类别的六位基金代码")
+        return asset["code"]
+
+    @staticmethod
+    def _check_duplicate(data, row, exclude=None):
+        for other in (*data.get("subscriptions", {}).values(), *data["transactions"].values()):
+            if (other["id"] == exclude or other.get("side") == "sell" or other.get("action") == "分红再投"
+                    or other["holdingId"] != row["holdingId"] or other["date"] != row["date"]):
+                continue
+            if other["id"] in data["subscriptions"] and "status" not in other:
+                continue  # The subscription carries the identity of its posted trade.
+            plan, previous = row.get("dcaPlanId"), other.get("dcaPlanId")
+            if row.get("requestId") and row.get("independent") and other.get("independent"):
+                continue
+            if (plan and other.get("independent")) or (previous and row.get("independent")):
+                continue
+            if not plan and not previous and other.get("status") == "failed":
+                continue
+            if plan and previous and plan != previous:
+                continue
+            if (plan and plan == previous) or "status" in other or "status" in row:
+                raise ValueError("同日已有该标的申购或买入，请核对计划和流水")
+
+    def _subscribe(self, data, payload, *, occurrence=None, skipped=False):
+        orders = data["subscriptions"]
+        if payload.get("action") in ("verify", "retry"):
+            order = orders.get(payload.get("id"))
+            if not order or order["status"] not in ("exception", "pending"):
+                raise ValueError("只能核实未入账申购")
+            if payload["action"] == "retry":
+                if not order.get("retryable"):
+                    raise ValueError("需要原申购日成交凭证")
+                order.update(status="pending", retryOnce=True, reason="等待重查原申购日")
+                return
+            if payload.get("code") != order["code"] or payload.get("date") != order["date"]:
+                raise ValueError("凭证代码或申购日不符")
+            order["receipt"] = required_text(payload.get("receipt"), "原申购日成交凭证说明")
+            self._settle(data, order, decimal(payload.get("price"), "确认单位净值", positive=True))
+            if order["status"] == "posted":
+                order.update(reason="已按原日凭证核实", inferred=False)
+                data["transactions"][order["id"]]["note"] = "凭证核实 " + order["receipt"]
+            return
+        if payload.get("action") == "fail":
+            order = orders.get(payload.get("id"))
+            if not order or order["status"] not in ("posted", "pending", "exception"):
+                raise ValueError("无可撤销的申购")
+            data["transactions"].pop(order["id"], None)
+            order.update(status="failed", reason="扣款失败，已撤销")
+            return
+        asset = self._asset(data, payload)
+        code = self._fund_code(asset)
+        date_key = occurrence[:10] if occurrence else day(payload.get("date")).isoformat()
+        if not occurrence and date_key > beijing_now().date().isoformat():
+            raise ValueError("请填写已发生的实际申购日")
+        plan_id = payload["id"] if occurrence else payload.get("dcaPlanId")
+        if payload.get("independent") is True and plan_id:
+            raise ValueError("独立加仓不能同时关联计划")
+        if plan_id and data["dcaPlans"].get(plan_id, {}).get("holdingId") != asset["id"]:
+            raise ValueError("定投计划不匹配")
+        amount = decimal(payload.get("amount"), "申购金额", positive=True)
+        if amount != amount.quantize(Decimal(".01")):
+            raise ValueError("申购金额精确到分")
+        order = dict(id=uuid4().hex, holdingId=asset["id"], code=code, date=date_key,
+                     independent=payload.get("independent") is True,
+                     dcaPlanId=plan_id, inferred=bool(occurrence), amount=str(amount),
+                     feeRate=str(self._rate(payload)), status="pending", reason="等待当日净值",
+                     note=str(payload.get("note") or ""))
+        if not occurrence and "requestId" in payload:
+            order["requestId"] = payload["requestId"]
+        try:
+            self._check_duplicate(data, order)
+        except ValueError:
+            if not occurrence:
+                raise
+            if any(r.get("dcaPlanId") == plan_id and r["date"] == date_key
+                   for r in (*orders.values(), *data["transactions"].values())):
+                return
+            order.update(status="exception", reason="同日旧流水未标归属，请核实是否另有定投")
+        if skipped:
+            order.update(status="skipped", reason="已跳过")
+        elif day(date_key).weekday() >= 5 or occurrence and occurrence[11:] >= "15:00":
+            order.update(status="exception", reason="非工作日或已到截止时间，申购日待核实")
+        orders[order["id"]] = order
+        return order
+
+    def _accrue(self, data, now):
+        changed = False
+        for plan in data["dcaPlans"].values():
+            if not plan.get("autoBook") or not plan["active"]:
+                continue
+            while read_planned_datetime(plan["cursor"]) <= now:
+                due = plan["cursor"]
+                self._subscribe(data, plan, occurrence=due, skipped=due == plan.get("skipOccurrence"))
+                plan["cursor"] = next_occurrence(plan, read_planned_datetime(due) + timedelta(minutes=1))
+                changed = True
+        return changed
+
+    @staticmethod
+    def _evidence(code, date_key, now, http_get):
+        from portfolio_market import FUND_REFERER
+        url = ("https://api.fund.eastmoney.com/f10/lsjz?fundCode=" + code
+               + "&pageIndex=1&pageSize=10&startDate=" + date_key + "&endDate=" + date_key)
+        try:
+            result = json.loads(http_get(url, referer=FUND_REFERER, timeout=3))
+            if result.get("ErrCode", 0) != 0:
+                return "pending", "等待净值源恢复"
+            rows = result["Data"]["LSJZList"] or []
+            hits = [item for item in rows if item.get("FSRQ") == date_key
+                    and item.get("FCODE", code) == code]
+        except Exception:
+            return "pending", "等待净值源恢复"
+        if len(hits) == 1 and hits[0].get("SGZT") in ("限制大额申购", "暂停申购", "封闭期"):
+            return "exception", "限购、暂停或封闭，未模拟成交"
+        if not hits:
+            return "pending", "等待当日净值"
+        if len(hits) != 1 or hits[0].get("SGZT") != "开放申购":
+            return "exception", "原日申购状态不明，需凭证核实"
+        try:
+            return "posted", decimal(hits[0].get("DWJZ"), "单位净值", positive=True)
+        except ValueError:
+            return "pending", "等待有效净值"
+
+    def _settle(self, data, order, price):
+        amount = Decimal(order["amount"])
+        with localcontext() as ctx:
+            ctx.prec = 100
+            net = (amount / (1 + self._rate(order) / 100)).quantize(Decimal(".01"), ROUND_HALF_UP)
+            shares = (net / price).quantize(Decimal(".01"), ROUND_HALF_UP)
+        if not shares or not net:
+            order.update(status="exception", reason="金额不足")
+            return
+        identifier = order["id"]
+        tx = dict(id=identifier, holdingId=order["holdingId"], date=order["date"],
+                  action="买入", side="buy", shares=shares, price=price, amount=net,
+                  amountExplicit=True, fee=amount-net, sequence=self._sequence(data, {}, {}, False),
+                  note=("定投推定执行" if order["inferred"] else "金额申购") + " " + order["note"])
+        if order["dcaPlanId"]:
+            tx["dcaPlanId"] = order["dcaPlanId"]
+        data["transactions"][identifier] = tx
+        order.update(status="posted", reason="已入账")
+
+    def process_subscriptions(self, now, http_get):
+        # Reserve due dates before network I/O. Recheck the order under a write lock.
+        with closing(self._connect()) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            data = self._read(db)
+            if self._accrue(data, now):
+                data["revision"] += 1
+                self._write(db, data, reset_series=False)
+            pending = [o for o in data["subscriptions"].values()
+                       if o["status"] == "pending" or (o["status"] == "exception"
+                       and o.get("retryable") and not o.get("expired"))]
+            if not pending:
+                return
+            keys = sorted({(o["code"], o["date"]) for o in pending
+                           if o.get("retryOnce") or (now.date() - day(o["date"])).days <= 45})
+            if len(keys) > 5:
+                # Persist the last key, independent of refresh cadence and queue shrinkage.
+                from bisect import bisect_right
+                offset = bisect_right(keys, tuple(data.get("subscriptionCursor", [])))
+                keys = (keys[offset:] + keys[:offset])[:5]
+                db.execute("INSERT OR REPLACE INTO portfolio_settings VALUES (?, ?)",
+                           ("subscriptionCursor", dump(keys[-1])))
+        from concurrent.futures import ThreadPoolExecutor
+        with ThreadPoolExecutor(max_workers=5) as pool:
+            evidence = dict(zip(keys, pool.map(lambda key: self._evidence(*key, now, http_get), keys)))
+        with closing(self._connect()) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            data = self._read(db)
+            changed = posted = False
+            for old in pending:
+                order = data["subscriptions"].get(old["id"])
+                if order != old:
+                    continue
+                key = old["code"], old["date"]
+                if key not in evidence and (old.get("retryOnce") or (now.date() - day(old["date"])).days <= 45):
+                    continue
+                status, detail = evidence.get(key, ("pending", old["reason"].split(" · ")[0]))
+                age = (now.date() - day(order["date"])).days
+                order.pop("retryOnce", None)
+
+                order["retryable"] = status == "pending"
+                order["expired"] = age > 45
+                if status == "pending" and age > 7:
+                    status = "exception"
+                    detail += " · 已超时，请手动重查" if age > 45 else " · 超7日，自动重查至45日"
+                if status == "posted":
+                    self._settle(data, order, detail)
+                    posted = True
+                else:
+                    order.update(status=status, reason=detail)
+                changed |= old != order
+            if changed:
+                data["revision"] += 1
+                self._snapshot(data)
+                self._write(db, data, reset_series=posted)
